@@ -1,0 +1,267 @@
+proc ::ttrek::web::host::mount {package router args} {
+    set manifest [::ttrek::web::core::manifest $package]
+    set prefix [dict get $manifest mount prefix default]
+    set opts [::ttrek::web::core::options [list -prefix $prefix -site {}] {*}$args]
+    set plan [::ttrek::web::core::route_plan $manifest [dict get $opts -prefix] [dict get $opts -site]]
+    ::ttrek::web::core::install $router $plan
+}
+
+proc ::ttrek::web::host::routes {site router} {
+    if {[dict exists $site widgets]} {
+        foreach name {widgets.css widgets.js} {
+            set asset [::ttrek::web::widgets::asset $name]
+            $router add GET /$name [list ::ttrek::web::host::asset $asset] -strict true
+        }
+    }
+    foreach {method path action} [dict get $site app routes] {
+        $router add $method $path [list ::ttrek::web::host::dispatch $site $action] -strict true
+    }
+}
+
+proc ::ttrek::web::host::asset {asset request context params} {
+    ::ttrek::web::user::response 200 [dict get $asset body] [dict get $asset type]
+}
+
+# Widgets are also callable by a different mounted registry, with its own account store.
+proc ::ttrek::web::host::widget_query {app handler auth props request context} {
+    set user [::ttrek::web::user::current_user $auth $request $context]
+    set runtime [app_runtime $app {}]
+    set query [run $runtime $handler {} $props $user]
+    if {[dict get $query kind] ne "select" || ![dict exists $query limit]} {error "Expected a bounded widget query"}
+    statement [dict get $runtime tables] false $query
+}
+proc ::ttrek::web::host::widget_fields {app handler rows} {
+    run [app_runtime $app {}] $handler {} $rows {}
+}
+
+proc ::ttrek::web::host::row {db table keys} {
+    set q [::tpersist::db_select $table]
+    dict for {column value} $keys {
+        set q [::tpersist::db_where $q [::tpersist::db_eq [::tpersist::db_col $column] [::tpersist::db_value $value]]]
+    }
+    lindex [dict get [::tpersist::db_execute $db [::tpersist::db_limit $q 1]] rows] 0
+}
+
+# The host looks up ciphertext by record ID and checks access before decryption.
+proc ::ttrek::web::host::open_record {site user grants id} {
+    set spec [dict get $site app record]
+    set db [dict get $site db]
+    set uid [dict get $user id]
+    set row [row $db [dict get $spec table] [list [dict get $spec key] $id]]
+    if {$row eq {}} {fail 404 "Record not found."}
+    if {[dict get $row [dict get $spec owner]] ne $uid} {
+        if {![dict exists $spec shares] || [dict get $spec grant] ni $grants ||
+            [row $db [dict get $spec shares] [list [dict get $spec reference] $id [dict get $spec member] $uid]] eq {}} {
+            fail 404 "Record not found."
+        }
+    }
+    ::ttrek::web::user::unseal [dict get $site store] [dict get $row [dict get $spec field]] [list [dict get $spec purpose] $id]
+}
+proc ::ttrek::web::host::seal_record {store purpose id value} {
+    ::ttrek::web::user::seal $store $value [list $purpose $id]
+}
+proc ::ttrek::web::host::review_tag {store purpose uid terms} {
+    if {[lindex $terms 0] ne $uid} {fail 403 "Invalid review owner."}
+    ::ttrek::web::user::tag $store $terms $purpose
+}
+
+proc ::ttrek::web::host::payment_call {service uid allowed checkout operation args} {
+    if {$operation ni $allowed} {fail 403 "Payment operation unavailable."}
+    if {$operation ne "order_checkout" && ($checkout eq {} || [lindex $args 0] ne $checkout)} {fail 404 "Checkout not found."}
+    switch -- $operation {
+        submit - close_checkout {if {[llength $args] != 1} {fail 422 "Expected one checkout ID."}}
+        payment_status {
+            if {[llength $args] ni {1 2} || ([llength $args] == 2 && ![string is boolean -strict [lindex $args 1]])} {
+                fail 422 "Invalid checkout status arguments."
+            }
+        }
+    }
+    $service $operation $uid {*}$args
+}
+
+# Trusted code fixes the buyer and checkout before exposing any provider operations.
+proc ::ttrek::web::host::bindings {site user grants capabilities id write} {
+    set uid [dict getdef $user id {}]
+    if {!$write} {
+        set capabilities [lmap name $capabilities {
+            if {$name ni {review_tag open_record checkout_page}} continue
+            set name
+        }]
+    }
+    set mounts {}
+    set commands {}
+    if {[dict exists $site auth]} {
+        set auth [dict get $site auth]
+        dict set mounts ttrek-web-user [dict get $auth -prefix]
+        set google [dict getdef $auth -config google_enabled false]
+        ::ttrek::web::adapters::bind commands $mounts $mounts ttrek-web-user \
+            [dict create google_login [list string is true -strict $google] permissions $grants membership {}]
+    }
+    if {[dict exists $site payments]} {
+        dict set mounts ttrek-web-payments /billing
+        set checkout {}
+        if {$uid ne {} && $id ne {} && [dict exists $site app billing]} {
+            set billing [dict get $site app billing]
+            set record [row [dict get $site db] [dict get $billing table] [list [dict get $billing key] $id [dict get $billing owner] $uid]]
+            set checkout [dict getdef $record [dict get $billing checkout] {}]
+        }
+        set backend [list ::ttrek::web::host::payment_call [dict get $site payments] $uid]
+        ::ttrek::web::adapters::bind commands $mounts $mounts ttrek-web-payments [list expr true] \
+            [expr {$write && $uid ne {}}] [list {*}$backend $capabilities $checkout]
+        foreach {name operation} {checkout_submit submit checkout_recover payment_status} {
+            if {$uid ne {} && $name in $capabilities} {
+                dict set commands $name [list {*}$backend [list $operation] $checkout $operation]
+            }
+        }
+    }
+    if {$uid ne {}} {
+        foreach name $capabilities {
+            switch -- $name {
+                review_tag {dict set commands $name [list ::ttrek::web::host::review_tag [dict get $site store] [dict get $site app review_purpose] $uid]}
+                seal_record {dict set commands $name [list ::ttrek::web::host::seal_record [dict get $site store] [dict get $site app record purpose]]}
+                open_record {dict set commands $name [list ::ttrek::web::host::open_record $site $user $grants]}
+            }
+        }
+    }
+    # The safe widget command takes an explicit "collect" operation.
+    if {[dict size [dict getdef $site elements {}]]} {
+        dict set commands widget [list ::ttrek::web::adapters::widget_command [dict get $site elements]]
+    }
+    return $commands
+}
+
+proc ::ttrek::web::host::checkout_page {site user request params result csrf} {
+    if {[llength $result] != 6} {fail 400 "Invalid checkout page."}
+    lassign $result type checkout title backLabel total defaults
+    set id [dict get $params id]
+    set uid [dict get $user id]
+    set billing [dict get $site app billing]
+    set record [row [dict get $site db] [dict get $billing table] [list [dict get $billing key] $id [dict get $billing owner] $uid]]
+    if {$checkout eq {} || [dict getdef $record [dict get $billing checkout] {}] ne $checkout} {fail 404 "Checkout not found."}
+    set service [dict get $site payments]
+    set flow [$service reserved_order $uid $checkout]
+    set terms [dict get $flow terms]
+    set path [dict get $request path]
+    set back [string range $path 0 [expr {[string last / $path]-1}]]
+    if {![local_path $path] || ![local_path $back]} {fail 400 "Invalid checkout path."}
+    set amount [dict get $terms amount]
+    set fields [dict create title [list S $title] id [list S $checkout] mode {S payment} \
+        prefix [list S $path] back_url [list S $back] back_label [list S $backLabel] \
+        key [list S [dict get $site public_key]] amount [list S $amount] currency [list S [dict get $terms currency]] \
+        setup_future_usage [list S [dict getdef $terms setup_future_usage {}]] \
+        allowed_payment_methods [list S [dict get $flow allowed_payment_methods]] link_wallet [list S [dict get $flow link_wallet]] \
+        interval {S {}} credits {S 0} count {S 1} csrf [list S $csrf] total [list S $total] \
+        controls [::ttrek::web::payments::controls [dict get $flow fields] $defaults]]
+    $service page checkout $fields $uid
+}
+
+proc ::ttrek::web::host::invoke {site handler input params user write commands {transactions request} {finish {}}} {
+    run [dict get $site runtime] $handler $input $params $user [dict get $site db] $write $commands [dict getdef $site lock {}] $transactions $finish
+}
+
+# Recovery gets a separate invocation, scoped to one account and one checkout.
+proc ::ttrek::web::host::refresh {site handler capabilities params user} {
+    if {[dict getdef $user id {}] eq {}} {fail 403 "Reconciliation requires a record owner."}
+    set commands [bindings $site $user {} $capabilities [dict get $params id] true]
+    invoke $site $handler {} $params $user true $commands scoped
+}
+
+proc ::ttrek::web::host::run_job {site} {
+    set job [dict get $site app job]
+    foreach record [invoke $site [dict get $job list] {} {} {} false {}] {
+        set id [dict get $record [dict get $job key]]
+        set user [dict create id [dict get $record [dict get $job owner]]]
+        if {[catch {refresh $site [dict get $job run] [dict getdef $job capabilities {}] [dict replace $record id $id] $user}]} {
+            puts stderr "Could not reconcile $id. Will retry."
+        }
+    }
+}
+
+proc ::ttrek::web::host::dispatch {site action request context params} {
+    try {
+        handle $site $action $request $context $params
+    } trap {WEB USER} {message opts} {
+        ::ttrek::web::user::response [lindex [dict get $opts -errorcode] 2] $message text/plain
+    } trap {WEB PAYMENTS} {message opts} {
+        ::ttrek::web::user::response [lindex [dict get $opts -errorcode] 2] $message text/plain
+    } trap {TTREK DATA} {message opts} {
+        ::ttrek::web::user::response [lindex [dict get $opts -errorcode] 2] $message text/plain
+    } trap TOPENAPI {} {::ttrek::web::user::response 400 "Invalid request." text/plain} \
+      trap STRIPE {} {::ttrek::web::user::response 502 "Stripe is unavailable. Your order can be retried." text/plain} \
+      on error {message opts} {
+        lassign [dict get $opts -errorcode] domain status
+        if {$domain ne [dict getdef $site app error_domain {}] || $status ni {400 401 403 404 409 422}} {return -options $opts $message}
+        ::ttrek::web::user::response $status $message text/plain
+    }
+}
+
+proc ::ttrek::web::host::handle {site action request context params} {
+    set auth [dict getdef $site auth {}]
+    set app [dict get $site app]
+    set method [dict get $request method]
+    set user {}
+    if {$auth ne {}} {set user [::ttrek::web::user::current_user $auth $request $context]}
+    set uid [dict getdef $user id {}]
+    if {$action ni [dict getdef $app public {}] && $uid eq {}} {
+        if {$method eq "GET" && $auth ne {}} {
+            set path "[dict get $auth -prefix]/login?return_to=[::twebserver::encode_uri_component [dict get $request path]]"
+            return [response [list 303 $path]]
+        }
+        fail 401 "Sign in to continue."
+    }
+    set grants {}
+    if {$uid ne {}} {set grants [::ttrek::web::user::permissions [dict get $site store] $uid]}
+    dict for {permission actions} [dict getdef $app permission_routes {}] {
+        if {$action in $actions && $permission ni $grants} {fail 403 "Permission required."}
+    }
+    set form {}
+    set csrf {}
+    if {$uid ne {}} {set csrf [::ttrek::web::user::csrf $auth issue $request $context {}]}
+    if {$method eq "POST"} {
+        set form [::ttrek::web::user::form $request 24576]
+        if {$auth eq {} || ![::ttrek::web::user::csrf $auth verify $request $context [dict getdef $form csrf {}]]} {fail 403 "Invalid form token."}
+    }
+    dict set request httpMethod $method
+    dict set request pathParameters $params
+    set args {}
+    if {$method eq "POST"} {
+        foreach key [dict getdef $app normalize trim {}] {
+            if {[dict exists $form $key]} {dict set form $key [string trim [dict get $form $key]]}
+        }
+        foreach key [dict getdef $app normalize upper {}] {
+            if {[dict exists $form $key]} {dict set form $key [string toupper [dict get $form $key]]}
+        }
+        lappend args [dict create fields $form]
+    }
+    if {[dict exists $site validators $action]} {
+        set normalized [::topenapi::from_twebserver $request {*}$args]
+        if {![dict get [[dict get $site validators $action] validate $normalized] valid]} {fail 400 "Invalid request fields."}
+    }
+    if {[dict exists $site assets $action]} {
+        lassign [dict get $site assets $action] mime body
+        return [::ttrek::web::user::response 200 $body $mime]
+    }
+    if {[dict getdef $app provider_assets $action {}] eq "payments"} {
+        return [::ttrek::web::payments::dispatch [dict get $site payments] asset $request $context $params]
+    }
+    set write [expr {$method eq "POST" && $uid ne {} &&
+        [::ttrek::web::user::header $request origin] eq [dict get $site config origin]}]
+    set capabilities [dict getdef $app capabilities $action {}]
+    if {$method eq "POST" && !$write} {fail 403 "Expected a signed-in same-origin POST."}
+    if {[dict exists $app refresh $action]} {
+        lassign [dict get $app refresh $action] handler capabilitiesForRefresh
+        refresh $site $handler $capabilitiesForRefresh $params $user
+    }
+    set commands [bindings $site $user $grants $capabilities [dict getdef $params id {}] $write]
+    set input [dict create action $action path [dict get $request path] method $method csrf $csrf input [dict create body $form]]
+    set transactions [expr {$action in [dict getdef $app scoped_transactions {}] ? "scoped" : "request"}]
+    set finish [list ::ttrek::web::host::finish $site $user $request $context $params $capabilities $csrf]
+    invoke $site [dict get $app handler] $input $params $user $write $commands $transactions $finish
+}
+
+proc ::ttrek::web::host::finish {site user request context params capabilities csrf result} {
+    if {[lindex $result 0] eq "checkout-page" && "checkout_page" in $capabilities} {
+        return [checkout_page $site $user $request $params $result $csrf]
+    }
+    response $result [dict getdef $site widgets {}] $request $context [dict get $site templates]
+}

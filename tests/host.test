@@ -1,0 +1,76 @@
+package require tcltest
+package require ttrek-web-host 0.1.0
+namespace import ::tcltest::test
+
+# A second standalone application with a public route, no account or payment mounts.
+set root [::tcltest::makeDirectory host-app]
+file mkdir [file join $root library]
+::tcltest::makeFile {
+    proc ::app::home {request params user} {
+        set q [persist db_select cards -columns title]
+        set rows [dict get [persist db_execute $q] rows]
+        respond 200 [list [dict get $request action] [llength $rows] [info commands open] [info commands accounts]]
+    }
+    proc ::app::exercise {request params user} {
+        switch -- $request {
+            isolation {
+                set before [info exists ::previous]
+                set ::previous 1
+                list $before [info commands package] [info commands ::tpersist::*] [info commands atomic]
+            }
+            rollback {atomic [list ::app::abort]}
+            abort {::app::abort}
+            invalid {
+                persist db_execute [persist db_values [persist db_insert cards] {title discarded}]
+                return invalid
+            }
+            catalog {persist db_tables}
+            disallowed {persist db_execute [persist db_select other_app]}
+            write {persist db_execute [persist db_values [persist db_insert cards] {title write}]}
+        }
+    }
+    proc ::app::abort {} {
+        persist db_execute [persist db_values [persist db_insert cards] {title discarded}]
+        error "abort"
+    }
+} library/cards.tcl $root
+::tcltest::makeFile {{
+    "version":1, "tables":[{"name":"cards","columns":{"id":{"type":"integer","primary_key":true},"title":{"type":"text"}}}]
+}} cards.json $root
+set app [dict create root $root package cards database cards.sqlite3 modules cards schema cards.json \
+    public home routes {GET / home} handler ::app::home]
+set site [::ttrek::web::host::open_site $app [dict create data_directory [file join $root data] origin http://localhost] true]
+set db [dict get $site db]
+set runtime [dict get $site runtime]
+proc exercise {name {write false}} {
+    ::ttrek::web::host::run $::runtime ::app::exercise $name {} {} $::db $write
+}
+
+test public-app {ordinary router dispatch executes a safe handler with a 100-row page} -body {
+    for {set i 0} {$i < 101} {incr i} {exercise write true}
+    set response [[dict get $site router] dispatch {method GET path /} {}]
+    list [dict get $response statusCode] [dict get $response body]
+} -result {200 {home 100 {} {}}}
+
+test isolation {request state and write capabilities are invocation-local} -body {
+    list [exercise isolation true] [exercise isolation]
+} -result {{0 {} {} atomic} {0 {} {} {}}}
+
+test schema-access {only declared tables are visible and reads cannot mutate them} -body {
+    list [exercise catalog] [catch {exercise disallowed} msg opts] [dict get $opts -errorcode] \
+        [catch {exercise write} msg opts] [dict get $opts -errorcode]
+} -result {cards 1 {TTREK DATA 400} 1 {TTREK DATA 403}}
+
+test rollback {a failed child operation rolls back writes on the borrowed connection} -body {
+    set failures [list [catch {exercise rollback true}] [catch {exercise abort true}]]
+    lappend failures [catch {::ttrek::web::host::run $runtime ::app::exercise write {} {} $db true {} {} scoped}]
+    lappend failures [catch {::ttrek::web::host::run $runtime ::app::exercise invalid {} {} $db true {} {} request ::ttrek::web::host::response}]
+    set q [::tpersist::db_where [::tpersist::db_select cards] -expr {title='discarded'}]
+    list $failures [dict get [::tpersist::db_execute $db $q] rows]
+} -result {{1 1 1 1} {}}
+
+::ttrek::web::host::close_site $site
+::tcltest::removeDirectory $root
+set failed $::tcltest::numTests(Failed)
+::tcltest::cleanupTests
+exit [expr {$failed != 0}]

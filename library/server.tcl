@@ -1,0 +1,259 @@
+proc ::ttrek::web::host::register {package root} {::ttrek::web::core::register $package $root}
+
+proc ::ttrek::web::host::app_runtime {app templates} {
+    set root [dict get $app root]
+    set modules [lmap module [dict get $app modules] {file join $root library $module.tcl}]
+    set schema {}
+    if {[dict exists $app schema]} {set schema [file join $root [dict get $app schema]]}
+    variable definitions
+    set key [list $modules $schema [dict getdef $app mode_guard {}]]
+    if {![info exists definitions($key)]} {
+        set runtime [initialize $modules {} $schema]
+        if {[dict exists $app mode_guard]} {dict unset runtime tables [lindex [dict get $app mode_guard] 0]}
+        set definitions($key) $runtime
+    }
+    return [dict replace $definitions($key) templates $templates]
+}
+
+proc ::ttrek::web::host::configuration {app {file {}}} {
+    package require tconfig::decrypt 1.0.2
+    set root [dict get $app root]
+    set sections [::tconfig::read_config [file join $root etc config.ini]]
+    if {$file ne {}} {
+        set overrides [::tconfig::read_config $file]
+        if {[dict exists $overrides tconfig]} {set overrides [::tconfig::load_config $file]}
+        dict for {section properties} $overrides {
+            if {![dict exists $sections $section]} {error "Unknown configuration section: $section"}
+            set defaults [dict get $sections $section]
+            if {$section eq "groups"} {
+                dict set sections $section [dict merge $defaults $properties]
+            } else {
+                dict set sections $section [::ttrek::web::core::options $defaults {*}$properties]
+            }
+        }
+    }
+    set config [dict merge [dict get $sections site] [dict getdef $sections payments {}] [dict getdef $sections user {}]]
+    dict set config groups [dict getdef $sections groups {}]
+    set mode local
+    if {[dict getdef $app payments_enabled false]} {
+        package require ttrek-web-payments 0.1.9
+        set config [dict merge $config [::ttrek::web::payments::stripe_keys [dict get $config stripe_publishable_key] [dict get $config stripe_secret_key]]]
+        set mode [dict get $config mode]
+    }
+    set origin [dict get $config origin]
+    set local [expr {$mode in {test local} && [dict get $config listen_host] in {127.0.0.1 ::1} &&
+        [regexp {^http://(localhost|127\.0\.0\.1)(:[0-9]+)?$} $origin]}]
+    if {!$local && ![string match https://* $origin]} {error "Set an HTTPS origin, or use loopback with test keys."}
+    dict set config local $local
+    dict set config data_directory [file normalize [dict get $config data_directory]]
+    if {[dict getdef $app accounts_enabled false]} {
+        package require ttrek-web-user 1.2.2
+        ::ttrek::web::user::access_config [dict get $config groups] [dict getdef $app permissions {}]
+    }
+    return $config
+}
+
+proc ::ttrek::web::host::keys {directory database initialize} {
+    set file [file join $directory accounts.keys]
+    if {$initialize && ![file exists $file]} {
+        if {[file exists [file join $directory $database]]} {error "Restore the account key file for this database."}
+        set bundle [dict create aead [::tink::aead::create_keyset AES256_GCM] mac [::tink::mac::create_keyset HMAC_SHA256] \
+            email_hash_salt [::ttrek::web::user::random_token]]
+        set fd [open $file {WRONLY CREAT EXCL} 0600]
+        try {puts $fd $bundle} finally {close $fd}
+    }
+    return [::ttrek::web::user::read_text $file]
+}
+
+proc ::ttrek::web::host::install_guard {siteVar app config initialize} {
+    upvar 1 $siteVar site
+    set db [dict get $site db]
+    if {[dict exists $app mode_guard]} {
+        lassign [dict get $app mode_guard] table key value field
+        set condition [::tpersist::db_eq [::tpersist::db_col $key] [::tpersist::db_value $value]]
+        set update [::tpersist::db_values [::tpersist::db_update $table] [list $key $value]]
+        dict set site lock [::tpersist::db_where $update $condition]
+        if {$initialize} {
+            ::tpersist::db_transaction $db {
+                set insert [::tpersist::db_values [::tpersist::db_insert $table] [list $key $value $field [dict get $config mode]]]
+                ::tpersist::db_execute $db [::tpersist::db_on_conflict $insert [list $key] {}]
+                set q [::tpersist::db_where [::tpersist::db_select $table -columns $field] $condition]
+                set row [lindex [dict get [::tpersist::db_execute $db $q] rows] 0]
+                if {[dict get $row $field] ne [dict get $config mode]} {error "Use a separate data directory for each Stripe mode."}
+            }
+        }
+    }
+}
+
+proc ::ttrek::web::host::open_accounts {siteVar config initialize bundle} {
+    upvar 1 $siteVar site
+    set app [dict get $site app]
+    set db [dict get $site db]
+    set router [dict get $site router]
+    set templates [dict get $site templates]
+    set policy [dict create tenant [dict get $app package] db_dialect sqlite collect_names true email_hash_salt [dict get $bundle email_hash_salt]]
+    foreach key {aead mac} {
+        set handle [::tink::register_keyset [dict get $bundle $key]]
+        dict lappend site handles $handle
+        dict set policy $key $handle
+    }
+    if {[dict get $config local]} {
+        set policy [dict merge $policy {require_https_origin false secure_cookies false
+            require_email_delivery false show_verification_codes true}]
+    }
+    set store [::ttrek::web::user::create -connection $db -config $policy]
+    dict set site store $store
+    if {$initialize} {::ttrek::web::user::sync_access $store [dict get $config groups] [dict getdef $app permissions {}]}
+    set users [dict create account_home [dict get $app account_home] origin [dict get $config origin] title [dict get $app title] issuer [dict get $app title] \
+        email_login_enabled [dict get $config email_login_enabled] \
+        login_after_email_verification [dict get $config login_after_email_verification] \
+        master_template [dict get $templates [dict get $app layout]] email_from [dict get $config email_from] \
+        email_region [dict get $config email_region] email_enabled [expr {[dict get $config email_from] ne {}}]]
+    dict set site auth [::ttrek::web::user::mount $router -store $store -config $users]
+}
+
+proc ::ttrek::web::host::open_payments {siteVar config} {
+    upvar 1 $siteVar site
+    set app [dict get $site app]
+    set store [dict get $site store]
+    set templates [dict get $site templates]
+    dict set site public_key [dict get $config stripe_publishable_key]
+    set paymentConfig [dict filter $config key stripe_publishable_key stripe_usage checkout_fields]
+    if {[dict get $config custom_fields] ne {} || [dict get $config checkout_fields] eq "custom"} {
+        dict set paymentConfig custom_fields [dict get $config custom_fields]
+    }
+    dict set paymentConfig master_template [dict get $templates [dict get $app layout]]
+    dict set paymentConfig title [dict get $app title]
+    dict set site payments [::ttrek::web::payments::prepare_mount -store $store -user [dict get $site auth] \
+        -config $paymentConfig \
+        -secret_config [dict create stripe_secret_key [dict get $config stripe_secret_key]]]
+}
+
+proc ::ttrek::web::host::open_site {app config initialize} {
+    package require tpersist-sqlite 0.1.9
+    package require ttrek-web-user 1.2.2
+    package require ttrek-web-widgets 0.1.1
+    package require tpathexp 1.2
+    package require topenapi 0.2.0
+    set root [dict get $app root]
+    set directory [dict get $config data_directory]
+    if {![file isdirectory $directory]} {
+        file mkdir $directory
+        file attributes $directory -permissions 0700
+    }
+    set accounts [dict getdef $app accounts_enabled false]
+    set payments [dict getdef $app payments_enabled false]
+    if {$payments && !$accounts} {error "The payments mount requires accounts."}
+    if {$payments} {package require ttrek-web-payments 0.1.9}
+    # Check for an existing database with a missing key file before opening (and creating) SQLite.
+    if {$accounts} {set bundle [keys $directory [dict get $app database] $initialize]}
+    set db [::tpersist::db_connect_config [dict create db_dialect sqlite sqlite_path [file join $directory [dict get $app database]] \
+        sqlite_timeout 5000 sqlite_wal $initialize]]
+    set site [dict create app $app db $db config [dict remove $config stripe_secret_key]]
+    try {
+        if {$initialize} {
+            if {$accounts} {::ttrek::web::user::initdb $db {db_dialect sqlite}}
+            if {$payments} {::ttrek::web::payments::initdb $db}
+            if {[dict exists $app schema]} {::tpersist::db_apply_schema $db [file join $root [dict get $app schema]] -additive true}
+        }
+        install_guard site $app $config $initialize
+        set router [::tpathexp::router]
+        dict set site router $router
+        set templates {}
+        foreach template [glob -nocomplain -directory [file join $root templates] *.jinja] {
+            dict set templates [file tail $template] [::ttrek::web::user::read_text $template]
+        }
+        dict set site templates $templates
+        dict set site runtime [app_runtime $app $templates]
+        dict for {action spec} [dict getdef $app assets {}] {
+            lassign $spec filename mime
+            dict set site assets $action [list $mime [::ttrek::web::user::read_text [file join $root $filename]]]
+        }
+        if {$accounts} {open_accounts site $config $initialize $bundle}
+        if {$payments} {open_payments site $config}
+        if {[dict exists $app operations]} {
+            set operations [::ttrek::web::user::read_operations [file join $root [dict get $app operations]] {}]
+            dict for {action operation} $operations {
+                dict set site validators $action [::topenapi::compile $operation]
+            }
+        }
+        if {[dict exists $app widgets]} {
+            set auth [dict getdef $site auth {}]
+            set authorize {}
+            if {$accounts} {set authorize [list ::ttrek::web::user::widget_access $auth]}
+            set registry [::ttrek::web::widgets::Registry new $authorize]
+            dict set site widgets $registry
+            foreach provider [dict get $app widgets] {
+                if {$provider eq "ttrek-web-user"} {
+                    $registry register $provider $auth -templates [dict get $auth -config templates]
+                } else {
+                    $registry register $provider $auth -connection $db -templates $templates
+                }
+            }
+            dict set site elements [::ttrek::web::widgets::catalog [dict get $app widgets]]
+        }
+        routes $site $router
+    } on error {message opts} {
+        close_site $site
+        return -options $opts $message
+    }
+    return $site
+}
+
+proc ::ttrek::web::host::close_site {site} {
+    if {[dict exists $site router]} {[dict get $site router] destroy}
+    if {[dict exists $site widgets]} {[dict get $site widgets] destroy}
+    foreach validator [dict values [dict getdef $site validators {}]] {$validator destroy}
+    if {[dict exists $site payments]} {[dict get $site payments] destroy}
+    if {[dict exists $site auth]} {::ttrek::web::user::release [dict get $site auth]}
+    ::tpersist::db_disconnect [dict get $site db]
+    foreach handle [dict getdef $site handles {}] {::tink::unregister_keyset $handle}
+}
+
+proc ::ttrek::web::host::worker {open config} {variable site [{*}$open $config false]}
+
+proc ::ttrek::web::host::respond {context request} {
+    variable site
+    set origin [dict get $site config origin]
+    if {![string equal -nocase [::ttrek::web::user::header $request host] [lindex [split $origin /] 2]]} {
+        set result [::ttrek::web::user::response 403 "Use the configured origin." text/plain]
+    } else {
+        dict set request method [dict get $request httpMethod]
+        try {
+            set router [dict get $site router]
+            set result [::ttrek::web::user::with_request [dict get $request method] [list $router dispatch $request $context]]
+        } on error {} {
+            puts stderr {web host: request failed}
+            set result [::ttrek::web::user::response 500 "Internal server error." text/plain]
+        }
+    }
+    ::twebserver::return_response [dict get $context conn] $result
+}
+
+proc ::ttrek::web::host::tick {site} {
+    try {run_job $site} on error {} {
+        puts stderr {web host: scheduled job failed}
+    } finally {variable timer [after 60000 [list ::ttrek::web::host::tick $site]]}
+}
+
+proc ::ttrek::web::host::serve {title bootstrap configure open argv} {
+    if {$argv eq {--help}} {puts "$title ?--config file?"; return}
+    package require twebserver 1.47.60
+    set options [::ttrek::web::core::options {--config {}} {*}$argv]
+    set config [{*}$configure [dict get $options --config]]
+    set master [{*}$open $config true]
+    try {
+        set init [join [list [list set auto_path $::auto_path] [list source $bootstrap] [list ::ttrek::web::host::worker $open $config]] \n]
+        set server [::twebserver::create_server [dict create rootdir [pwd]] ::ttrek::web::host::respond $init]
+        try {
+            ::twebserver::listen_server -http -host [dict get $config listen_host] -num_threads 2 $server [dict get $config port]
+            if {[dict exists $master app job]} {variable timer [after 0 [list ::ttrek::web::host::tick $master]]}
+            puts "$title is listening at [dict get $config origin]"
+            flush stdout
+            ::twebserver::wait_signal
+        } finally {
+            if {[info exists timer]} {after cancel $timer}
+            ::twebserver::destroy_server $server
+        }
+    } finally {close_site $master}
+}
