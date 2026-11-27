@@ -42,7 +42,9 @@ dict set config database [dict create dialect postgresql host localhost port 543
     database cards user cards password $password]
 ```
 
-Use `dialect mysql` and the MySQL endpoint. Server drivers use their default port when it is omitted. PostgreSQL accepts `sslmode`, `encoding` and `timeout`. MySQL accepts `socket` and the TDBC `ssl_ca`, `ssl_capath`, `ssl_cert`, `ssl_key` and `ssl_cipher` options. The host package depends on libpq and libmysqlclient as well as the Tcl drivers. Create the target database and grant the application user permission to create its tables and indexes. The host creates MySQL app tables with a binary collation to preserve case-sensitive IDs. Startup checks existing table collations before applying schema changes.
+Use `dialect mysql` and the MySQL endpoint. Server drivers use their default port when it is omitted. PostgreSQL accepts `sslmode`, `encoding` and `timeout`. MySQL accepts `socket` and the TDBC `ssl_ca`, `ssl_capath`, `ssl_cert`, `ssl_key` and `ssl_cipher` options. The host package depends on libpq and libmysqlclient as well as the Tcl drivers. Create the target database and grant the application user permission to create its tables and indexes.
+
+Provision the MySQL database with character set `utf8mb4` and collation `utf8mb4_0900_bin` so account, session and billing tables compare opaque IDs exactly, including case and trailing spaces. Existing tables retain their column collations when the database default changes.
 
 The account mount selects the matching session adapter. Account sessions and billing share the app connection on all three dialects. The optional Google OAuth store supports SQLite and PostgreSQL. Keep `accounts.keys` with the database backup and use the same keys on every worker. The master generates keys when initializing a fresh account database.
 

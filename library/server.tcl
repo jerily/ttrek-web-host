@@ -212,7 +212,7 @@ proc ::ttrek::web::host::open_site {app config initialize} {
         if {$initialize} {
             if {$accounts} {::ttrek::web::user::initdb $db [dict create db_dialect $dialect]}
             if {$payments} {::ttrek::web::payments::initdb $db}
-            if {[dict exists $app schema]} {::tpersist::db_apply_schema $db [file join $root [dict get $app schema]] -additive true -mysql_binary_collation true}
+            if {[dict exists $app schema]} {::tpersist::db_apply_schema $db [file join $root [dict get $app schema]] -additive true}
         }
         install_guard site $app $config $initialize
         set router [::tpathexp::router]
