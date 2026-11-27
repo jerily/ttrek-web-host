@@ -24,7 +24,7 @@ proc ::ttrek::web::host::expression {node bindings {depth 0} {excluded {}}} {
     if {$depth > 32} {fail 400 "Expression nesting exceeds 32 levels"}
     set kind [dict get $node node]
     if {$kind ni {col star null value param alias eq ne lt le gt ge like add sub mul div in not_in
-        and or not is_null is_not_null asc desc sum avg min max count}} {fail 400 "Unsupported expression"}
+        and or not is_null is_not_null asc desc sum avg min max count match match_score}} {fail 400 "Unsupported expression"}
     switch -- $kind {
         col {
             set col [dict get $node name]
@@ -33,10 +33,25 @@ proc ::ttrek::web::host::expression {node bindings {depth 0} {excluded {}}} {
             if {[dict exists $node table]} {set tables [list [dict get $node table]]}
             set matches {}
             foreach table $tables {
-                if {[dict exists $bindings $table $col]} {lappend matches $table}
+                if {[dict exists $bindings $table columns $col]} {lappend matches $table}
             }
             if {[llength $matches] != 1} {fail 400 "Unknown or ambiguous app column: $col"}
             dict set node table [lindex $matches 0]
+        }
+        match - match_score {
+            set field [dict get $node left]
+            if {[dict getdef $field node {}] ne "col"} {fail 400 "Expected a full-text field"}
+            # tpersist resolves an unqualified search field on the base table.
+            set table [dict getdef $field table [lindex [dict keys $bindings] 0]]
+            set name [dict get $field name]
+            if {[dict getdef $bindings $table virtual $name type {}] ne "fulltext"} {
+                fail 400 "Unknown full-text field: $name"
+            }
+            dict set node left table $table
+            if {[dict getdef $node right node {}] ni {param value null}} {
+                fail 400 "Expected a text literal or parameter for full-text search"
+            }
+            return $node
         }
         star {
             if {[dict size $node] != 1} {fail 400 "Qualified wildcard requires a projection"}
@@ -64,7 +79,7 @@ proc ::ttrek::web::host::projections {nodes bindings} {
         set tables [dict keys $bindings]
         if {[dict exists $node table]} {set tables [list [dict get $node table]]}
         foreach table $tables {
-            foreach col [dict keys [dict get $bindings $table]] {lappend result [::tpersist::db_col $col -table $table]}
+            foreach col [dict keys [dict get $bindings $table columns]] {lappend result [::tpersist::db_col $col -table $table]}
         }
     }
     if {[llength $result] > 128} {fail 400 "Too many result columns"}
@@ -85,7 +100,7 @@ proc ::ttrek::web::host::statement {tables write query} {
     set bindings {}
     set source [dict get $query table]
     bind_table $tables $source bindings
-    set table [dict get $tables [dict get $source name]]
+    set table [dict get $tables [dict get $source name] columns]
     set joins {}
     if {[llength [dict getdef $query joins {}]] > 4} {fail 400 "Too many joins"}
     foreach join [dict getdef $query joins {}] {
@@ -158,7 +173,7 @@ proc ::ttrek::web::host::persist {db tables write operation args} {
             if {!$write} {fail 403 "This invocation is read-only"}
             set options [lassign $args name keys counter]
             if {![dict exists $tables $name] || [llength $options] % 2} {fail 400 "Invalid counter"}
-            set table [dict get $tables $name]
+            set table [dict get $tables $name columns]
             if {![dict exists $table $counter] || [dict get $table $counter type] ni {integer bigint} ||
                 ![dict getdef $table $counter not_null false]} {fail 400 "Expected a non-null integer counter"}
             columns $table [concat [dict keys $keys] [list $counter]]

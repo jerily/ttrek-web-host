@@ -24,6 +24,14 @@ file mkdir [file join $root library]
                 persist db_execute [persist db_values [persist db_insert cards] {title discarded}]
                 return invalid
             }
+            search {
+                set q [persist db_select [persist db_table cards -as c] -expr {title, MATCH_SCORE(c.search, :q) AS score}]
+                set q [persist db_where $q -expr {search MATCH :q}]
+                set q [persist db_order_by $q -expr {score DESC, id ASC}]
+                set titles {}
+                persist db_foreach_row row $q -params {q linen} {lappend titles [dict get $row title]}
+                return $titles
+            }
             catalog {persist db_tables}
             disallowed {persist db_execute [persist db_select other_app]}
             write {persist db_execute [persist db_values [persist db_insert cards] {title write}]}
@@ -35,7 +43,7 @@ file mkdir [file join $root library]
     }
 } library/cards.tcl $root
 ::tcltest::makeFile {{
-    "version":1, "tables":[{"name":"cards","columns":{"id":{"type":"integer","primary_key":true},"title":{"type":"text"}}}]
+    "version":1, "tables":[{"name":"cards","columns":{"id":{"type":"integer","primary_key":true},"title":{"type":"text"}},"virtual":{"search":{"type":"fulltext","document_id":"id","columns":["title"]}}}]
 }} cards.json $root
 set app [dict create root $root package cards database cards.sqlite3 modules cards schema cards.json \
     public home routes {GET / home} handler ::app::home]
@@ -51,6 +59,24 @@ test public-app {ordinary router dispatch executes a safe handler with a 100-row
     set response [[dict get $site router] dispatch {method GET path /} {}]
     list [dict get $response statusCode] [dict get $response body]
 } -result {200 {home 100 {} {}}}
+
+test fulltext-search {a safe handler filters and ranks declared virtual fields} -setup {
+    ::tpersist::db_execute $db [::tpersist::db_values [::tpersist::db_insert cards] {title linen}]
+} -body {
+    exercise search
+} -cleanup {
+    ::tpersist::db_execute $db [::tpersist::db_where [::tpersist::db_delete cards] -expr {title = 'linen'}]
+} -result linen
+
+test fulltext-columns {search fields and ordinary columns have distinct validation rules} -body {
+    set errors {}
+    foreach text {{title MATCH :q} {other.search MATCH :q} {MATCH_SCORE(missing, :q)} {search}} {
+        set q [::tpersist::db_select cards -expr $text]
+        catch {::ttrek::web::host::statement [dict get $runtime tables] false $q} msg opts
+        lappend errors [dict get $opts -errorcode]
+    }
+    set errors
+} -result [lrepeat 4 {TTREK DATA 400}]
 
 test isolation {request state and write capabilities are invocation-local} -body {
     list [exercise isolation true] [exercise isolation]

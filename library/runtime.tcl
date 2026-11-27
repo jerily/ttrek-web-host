@@ -13,7 +13,7 @@ proc ::ttrek::web::host::initialize {modules templates {schema {}}} {
     set tables {}
     if {$schema ne {}} {
         foreach table [dict get [::tpersist::db_read_schema $schema] tables] {
-            dict set tables [dict get $table name] [dict get $table columns]
+            dict set tables [dict get $table name] $table
         }
     }
     dict create source [join $sources \n] templates $templates tables $tables
