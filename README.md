@@ -15,7 +15,7 @@ proc ::app::home {request params user} {
 The trusted launcher declares the modules and routes. This example can run without accounts, payment keys, or a schema.
 
 ```tcl
-package require ttrek-web-host 0.1.0
+package require ttrek-web-host 0.1.1
 set root [file dirname [file normalize [info script]]]
 set app [dict create package cards root $root modules cards database cards.sqlite3 \
     public home routes {GET / home} handler ::app::home]
@@ -31,13 +31,28 @@ The launcher path must be safe to source in each worker. Its `etc/config.ini` su
 `[site]` options `origin`, `listen_host`, `port`, and `data_directory`. Pass
 `--config file` to override them. Relative data paths resolve against the working directory.
 
+## Database configuration
+
+The host opens one connection per worker and one on the master for startup and scheduled jobs. By default SQLite uses the app's `database` filename under `data_directory`, a 5000 ms busy timeout and WAL. Override the filename with `path` and the timeout with `timeout` in `[database]`.
+
+For PostgreSQL or MySQL, supply the connection properties in a private `[database]` INI section or as the nested `database` dictionary passed to `open_site`:
+
+```tcl
+dict set config database [dict create dialect postgresql host localhost port 5432 \
+    database cards user cards password $password]
+```
+
+Use `dialect mysql` and the MySQL endpoint. Server drivers use their default port when it is omitted. PostgreSQL accepts `sslmode`, `encoding` and `timeout`. MySQL accepts `socket` and the TDBC `ssl_ca`, `ssl_capath`, `ssl_cert`, `ssl_key` and `ssl_cipher` options. The host package depends on libpq and libmysqlclient as well as the Tcl drivers. Create the target database and grant the application user permission to create its tables and indexes. The host creates MySQL app tables with a binary collation to preserve case-sensitive IDs. Startup checks existing table collations before applying schema changes.
+
+The account mount selects the matching session adapter. Account sessions and billing share the app connection on all three dialects. The optional Google OAuth store supports SQLite and PostgreSQL. Keep `accounts.keys` with the database backup and use the same keys on every worker. The master generates keys when initializing a fresh account database.
+
 ## Handler execution
 
 `initialize modulePaths templates ?schemaPath?` reads the app modules and declared table definitions once. `run runtime handler request params user ?db? ?write? ?bindings? ?lockStatement? ?transactionMode? ?finishPrefix?` creates a safe child in the caller's Tcl process, installs the adapters and execution limits, loads the module definitions, checks the three required arguments, and binds the capabilities for this invocation. An optional trusted finish prefix converts the result before a request transaction commits. The host deletes the child on completion. Supply binding names and trusted command prefixes from the launcher.
 
 The standalone router builds the handler's request with `method`, `path`, `action`, `csrf` and `input body`. Raw cookies, server configuration and DB handles stay in the parent. `respond`, `respond_json`, `redirect` and `render` produce the HTTP result. The host authorizes and resolves returned widget plans through the registry.
 
-Declare a tpersist JSON file under `schema` to enable app queries. The persistence broker checks table and column references against that schema. SELECT operations return up to 100 rows per page. Apply the authenticated owner's predicates in the handler for private data. Only an authenticated same-origin POST receives request write access. By default a writable invocation runs in one transaction. List actions that perform provider I/O under `scoped_transactions` to commit short local operations independently. In scoped mode the broker permits writes only inside `atomic`. The safe command `atomic [list ::app::procedure arg ...]` executes the child procedure inside a host-owned transaction. Errors roll back before returning to the caller. A configured `mode_guard` also acquires SQLite's write lock before the child reads.
+Declare a tpersist JSON file under `schema` to enable app queries. The persistence broker checks table and column references against that schema. SELECT operations return up to 100 rows per page. Apply the authenticated owner's predicates in the handler for private data. Only an authenticated same-origin POST receives request write access. By default a writable invocation runs in one transaction. List actions that perform provider I/O under `scoped_transactions` to commit short local operations independently. In scoped mode the broker permits writes only inside `atomic`. The safe command `atomic [list ::app::procedure arg ...]` executes the child procedure inside a host-owned transaction. Errors roll back before returning to the caller. A configured `mode_guard` also locks the guard row before the child reads (SQLite takes a database write lock).
 
 ## Mounted services
 

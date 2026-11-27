@@ -19,13 +19,19 @@ proc ::ttrek::web::host::configuration {app {file {}}} {
     package require tconfig::decrypt 1.0.2
     set root [dict get $app root]
     set sections [::tconfig::read_config [file join $root etc config.ini]]
+    dict set sections database [dict merge {dialect sqlite} [dict getdef $sections database {}]]
     if {$file ne {}} {
         set overrides [::tconfig::read_config $file]
         if {[dict exists $overrides tconfig]} {set overrides [::tconfig::load_config $file]}
         dict for {section properties} $overrides {
             if {![dict exists $sections $section]} {error "Unknown configuration section: $section"}
             set defaults [dict get $sections $section]
-            if {$section eq "groups"} {
+            if {$section in {groups database}} {
+                if {$section eq "database" && [dict exists $properties dialect] &&
+                    [dict get $properties dialect] ne [dict get $defaults dialect]} {
+                    set allowed [database_fields [dict get $properties dialect]]
+                    set defaults [dict filter $defaults key {*}$allowed]
+                }
                 dict set sections $section [dict merge $defaults $properties]
             } else {
                 dict set sections $section [::ttrek::web::core::options $defaults {*}$properties]
@@ -33,10 +39,11 @@ proc ::ttrek::web::host::configuration {app {file {}}} {
         }
     }
     set config [dict merge [dict get $sections site] [dict getdef $sections payments {}] [dict getdef $sections user {}]]
+    dict set config database [dict get $sections database]
     dict set config groups [dict getdef $sections groups {}]
     set mode local
     if {[dict getdef $app payments_enabled false]} {
-        package require ttrek-web-payments 0.1.9
+        package require ttrek-web-payments 0.1.10
         set config [dict merge $config [::ttrek::web::payments::stripe_keys [dict get $config stripe_publishable_key] [dict get $config stripe_secret_key]]]
         set mode [dict get $config mode]
     }
@@ -47,16 +54,46 @@ proc ::ttrek::web::host::configuration {app {file {}}} {
     dict set config local $local
     dict set config data_directory [file normalize [dict get $config data_directory]]
     if {[dict getdef $app accounts_enabled false]} {
-        package require ttrek-web-user 1.2.2
+        package require ttrek-web-user 1.2.3
         ::ttrek::web::user::access_config [dict get $config groups] [dict getdef $app permissions {}]
     }
     return $config
 }
 
-proc ::ttrek::web::host::keys {directory database initialize} {
+proc ::ttrek::web::host::database_fields {dialect} {
+    switch -- $dialect {
+        sqlite {return {path timeout}}
+        postgresql {return {host port database user password sslmode timeout encoding}}
+        mysql {return {host port database user password socket ssl_ca ssl_capath ssl_cert ssl_key ssl_cipher}}
+        default {error "Database dialect must be sqlite, postgresql or mysql."}
+    }
+}
+
+# Adapt the trusted [database] configuration to the selected tpersist driver.
+proc ::ttrek::web::host::database_options {app config initialize} {
+    set settings [dict getdef $config database {}]
+    set dialect [dict getdef $settings dialect sqlite]
+    set allowed [database_fields $dialect]
+    set options {}
+    dict for {key value} [dict remove $settings dialect] {
+        if {$key ni $allowed} {error "Unknown $dialect database option: $key"}
+        if {$value ne {}} {dict set options -$key $value}
+    }
+    if {$dialect eq "sqlite"} {
+        set path [dict getdef $options -path [dict getdef $app database {}]]
+        if {$path eq {}} {error "Configure a SQLite database path."}
+        return [dict create db_dialect sqlite sqlite_path [file join [dict get $config data_directory] $path] \
+            sqlite_timeout [dict getdef $options -timeout 5000] sqlite_wal $initialize]
+    }
+    if {![dict exists $options -database]} {error "Configure the $dialect database name."}
+    if {$dialect eq "mysql"} {dict set options -isolation readcommitted}
+    return [dict create db_dialect $dialect $dialect $options]
+}
+
+proc ::ttrek::web::host::keys {directory db existingFile initialize} {
     set file [file join $directory accounts.keys]
     if {$initialize && ![file exists $file]} {
-        if {[file exists [file join $directory $database]]} {error "Restore the account key file for this database."}
+        if {$existingFile || [llength [::tpersist::db_tables $db]]} {error "Restore the account key file for this database."}
         set bundle [dict create aead [::tink::aead::create_keyset AES256_GCM] mac [::tink::mac::create_keyset HMAC_SHA256] \
             email_hash_salt [::ttrek::web::user::random_token]]
         set fd [open $file {WRONLY CREAT EXCL} 0600]
@@ -76,10 +113,15 @@ proc ::ttrek::web::host::install_guard {siteVar app config initialize} {
         if {$initialize} {
             ::tpersist::db_transaction $db {
                 set insert [::tpersist::db_values [::tpersist::db_insert $table] [list $key $value $field [dict get $config mode]]]
-                ::tpersist::db_execute $db [::tpersist::db_on_conflict $insert [list $key] {}]
+                if {[::tpersist::db_dialect $db] eq "mysql"} {
+                    # A duplicate is acceptable only if the requested guard already exists.
+                    try {::tpersist::db_execute $db $insert} trap {TDBC CONSTRAINT_VIOLATION 23000 MYSQL 1062} {} {}
+                } else {
+                    ::tpersist::db_execute $db [::tpersist::db_on_conflict $insert [list $key] {}]
+                }
                 set q [::tpersist::db_where [::tpersist::db_select $table -columns $field] $condition]
                 set row [lindex [dict get [::tpersist::db_execute $db $q] rows] 0]
-                if {[dict get $row $field] ne [dict get $config mode]} {error "Use a separate data directory for each Stripe mode."}
+                if {[dict get $row $field] ne [dict get $config mode]} {error "Use a separate database for each Stripe mode."}
             }
         }
     }
@@ -91,7 +133,7 @@ proc ::ttrek::web::host::open_accounts {siteVar config initialize bundle} {
     set db [dict get $site db]
     set router [dict get $site router]
     set templates [dict get $site templates]
-    set policy [dict create tenant [dict get $app package] db_dialect sqlite collect_names true email_hash_salt [dict get $bundle email_hash_salt]]
+    set policy [dict create tenant [dict get $app package] db_dialect [::tpersist::db_dialect $db] collect_names true email_hash_salt [dict get $bundle email_hash_salt]]
     foreach key {aead mac} {
         set handle [::tink::register_keyset [dict get $bundle $key]]
         dict lappend site handles $handle
@@ -130,31 +172,47 @@ proc ::ttrek::web::host::open_payments {siteVar config} {
 }
 
 proc ::ttrek::web::host::open_site {app config initialize} {
-    package require tpersist-sqlite 0.1.9
-    package require ttrek-web-user 1.2.2
+    package require ttrek-web-user 1.2.3
     package require ttrek-web-widgets 0.1.1
     package require tpathexp 1.2
     package require topenapi 0.2.0
     set root [dict get $app root]
     set directory [dict get $config data_directory]
+    set accounts [dict getdef $app accounts_enabled false]
+    set payments [dict getdef $app payments_enabled false]
+    if {$payments && !$accounts} {error "The payments mount requires accounts."}
+    if {$payments} {package require ttrek-web-payments 0.1.10}
+    set options [database_options $app $config $initialize]
+    set dialect [dict get $options db_dialect]
+    if {$accounts} {
+        # Resolve the session backend before creating files or applying any schema.
+        ::tsession::require_backend [dict create db_dialect $dialect]
+    }
     if {![file isdirectory $directory]} {
         file mkdir $directory
         file attributes $directory -permissions 0700
     }
-    set accounts [dict getdef $app accounts_enabled false]
-    set payments [dict getdef $app payments_enabled false]
-    if {$payments && !$accounts} {error "The payments mount requires accounts."}
-    if {$payments} {package require ttrek-web-payments 0.1.9}
-    # Check for an existing database with a missing key file before opening (and creating) SQLite.
-    if {$accounts} {set bundle [keys $directory [dict get $app database] $initialize]}
-    set db [::tpersist::db_connect_config [dict create db_dialect sqlite sqlite_path [file join $directory [dict get $app database]] \
-        sqlite_timeout 5000 sqlite_wal $initialize]]
-    set site [dict create app $app db $db config [dict remove $config stripe_secret_key]]
+    set existingFile false
+    if {$dialect eq "sqlite"} {
+        package require tpersist-sqlite 0.1.9
+        set existingFile [file exists [dict get $options sqlite_path]]
+    }
     try {
+        set db [::tpersist::db_connect_config $options]
+    } trap {TPERSIST DRIVER} {message opts} {
+        return -options $opts $message
+    } on error {message opts} {
+        # Native drivers may include connection properties in their diagnostic.
+        if {$dialect ne "sqlite"} {error "Could not open the configured $dialect database."}
+        return -options $opts $message
+    }
+    set site [dict create app $app db $db config [dict remove $config stripe_secret_key database]]
+    try {
+        if {$accounts} {set bundle [keys $directory $db $existingFile $initialize]}
         if {$initialize} {
-            if {$accounts} {::ttrek::web::user::initdb $db {db_dialect sqlite}}
+            if {$accounts} {::ttrek::web::user::initdb $db [dict create db_dialect $dialect]}
             if {$payments} {::ttrek::web::payments::initdb $db}
-            if {[dict exists $app schema]} {::tpersist::db_apply_schema $db [file join $root [dict get $app schema]] -additive true}
+            if {[dict exists $app schema]} {::tpersist::db_apply_schema $db [file join $root [dict get $app schema]] -additive true -mysql_binary_collation true}
         }
         install_guard site $app $config $initialize
         set router [::tpathexp::router]
