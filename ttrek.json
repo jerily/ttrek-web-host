@@ -1,0 +1,28 @@
+{
+  "name": "ttrek-web-host",
+  "version": "0.1.0",
+  "url": "https://github.com/jerily/ttrek-web-host",
+  "license": "UNLICENSED",
+  "description": "Private standalone runtime for safe Tcl web applications.",
+  "dependencies": {
+    "tcl": "^9.1.0",
+    "ttrek-web-adapters": "^0.1.4",
+    "ttrek-web-core": "^0.2.1",
+    "ttrek-web-user": "^1.2.2",
+    "ttrek-web-payments": "^0.1.9",
+    "ttrek-web-widgets": "^0.1.1",
+    "tpersist": "^0.1.11",
+    "tpersist-sqlite": "^0.1.9",
+    "tsession-sqlite": "^1.0.2",
+    "tjson": "^1.0.30",
+    "tconfig": "^1.0.2",
+    "topenapi": "^0.2.0",
+    "tpathexp": "^1.2.0",
+    "twebserver": "^1.47.60",
+    "tink-tcl": "20240704.0.3"
+  },
+  "build": {"default": [
+    {"cmd": "cd", "dirname": "$SOURCE_DIR"},
+    {"cmd": "make_install", "options": [{"name": "PREFIX", "value": "$INSTALL_DIR"}]}
+  ]}
+}
