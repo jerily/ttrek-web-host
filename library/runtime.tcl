@@ -104,7 +104,7 @@ proc ::ttrek::web::host::run {runtime handler request params user {db {}} {write
 }
 
 proc ::ttrek::web::host::response {result {widgets {}} {request {}} {context {}} {templates {}}} {
-    package require ttrek-web-user 1.2.2
+    package require ttrek-web-user 1.2.3
     if {[llength $result] == 4 && [lindex $result 0] eq "widget-page"} {
         lassign $result type name fields plan
         if {$widgets eq {} || ![dict exists $templates $name]} {error "Unavailable widget page"}

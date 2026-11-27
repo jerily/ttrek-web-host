@@ -1,5 +1,5 @@
 package require tcltest
-package require ttrek-web-host 0.1.0
+package require ttrek-web-host 0.1.1
 namespace import ::tcltest::test
 
 # A second standalone application with a public route, no account or payment mounts.
@@ -68,6 +68,37 @@ test rollback {a failed child operation rolls back writes on the borrowed connec
     set q [::tpersist::db_where [::tpersist::db_select cards] -expr {title='discarded'}]
     list $failures [dict get [::tpersist::db_execute $db $q] rows]
 } -result {{1 1 1 1} {}}
+
+test database-config {connection options travel separately from the HTTP listener} -setup {
+    file mkdir [file join $root etc]
+    ::tcltest::makeFile {[site]
+origin = http://localhost
+listen_host = 127.0.0.1
+port = 8080
+data_directory = data
+[database]
+dialect = sqlite
+path = original.sqlite3} etc/config.ini $root
+    set override [::tcltest::makeFile {[database]
+dialect = postgresql
+port = 5433
+database = cards
+user = reader
+password = fixture} override.ini $root]
+} -body {
+    set config [::ttrek::web::host::configuration $app $override]
+    set options [::ttrek::web::host::database_options $app $config false]
+    list [dict get $config port] $options
+} -result {8080 {db_dialect postgresql postgresql {-port 5433 -database cards -user reader -password fixture}}}
+
+test database-validation {reject unknown dialects and misplaced driver options before connecting} -body {
+    set failures {}
+    foreach settings {{dialect other} {dialect mysql sslmode require} {dialect postgresql}} {
+        lappend failures [catch {::ttrek::web::host::database_options $app [dict create database $settings] true}]
+    }
+    set options [::ttrek::web::host::database_options $app {database {dialect mysql database cards}} false]
+    list $failures [dict get $options db_dialect] [dict get $options mysql -database]
+} -result {{1 1 1} mysql cards}
 
 ::ttrek::web::host::close_site $site
 ::tcltest::removeDirectory $root
