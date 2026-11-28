@@ -21,6 +21,11 @@ proc ::ttrek::web::host::configuration {app {file {}}} {
     set root [dict get $app root]
     set sections [::tconfig::read_config [file join $root etc config.ini]]
     dict set sections database [dict merge {dialect sqlite} [dict getdef $sections database {}]]
+    if {[dict getdef [array get ::env ENV] ENV LOCAL] eq "LOCAL"} {
+        dict for {section defaults} [dict getdef $app local_defaults {}] {
+            dict set sections $section [dict merge [dict get $sections $section] $defaults]
+        }
+    }
     if {$file ne {}} {
         set overrides [::tconfig::read_config $file]
         if {[dict exists $overrides tconfig]} {set overrides [::tconfig::load_config $file]}
@@ -298,10 +303,15 @@ proc ::ttrek::web::host::respond {context request} {
     ::twebserver::return_response [dict get $context conn] $result
 }
 
+# Reconcile the app's scheduled job and independently retry its background work.
 proc ::ttrek::web::host::tick {site} {
-    try {run_job $site} on error {} {
+    if {[dict exists $site app job] && [catch {run_job $site}]} {
         puts stderr {web host: scheduled job failed}
-    } finally {variable timer [after 60000 [list ::ttrek::web::host::tick $site]]}
+    }
+    if {[dict exists $site maintenance] && [catch {{*}[dict get $site maintenance]}]} {
+        puts stderr {web host: background maintenance failed}
+    }
+    variable timer [after 60000 [list ::ttrek::web::host::tick $site]]
 }
 
 proc ::ttrek::web::host::serve {title bootstrap configure open argv} {
@@ -315,7 +325,7 @@ proc ::ttrek::web::host::serve {title bootstrap configure open argv} {
         set server [::twebserver::create_server [dict create rootdir [pwd]] ::ttrek::web::host::respond $init]
         try {
             ::twebserver::listen_server -http -host [dict get $config listen_host] -num_threads 2 $server [dict get $config port]
-            if {[dict exists $master app job]} {variable timer [after 0 [list ::ttrek::web::host::tick $master]]}
+            if {[dict exists $master app job] || [dict exists $master maintenance]} {variable timer [after 0 [list ::ttrek::web::host::tick $master]]}
             puts "$title is listening at [dict get $config origin]"
             flush stdout
             ::twebserver::wait_signal

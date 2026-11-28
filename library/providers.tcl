@@ -139,6 +139,9 @@ proc ::ttrek::web::host::bindings {site user grants capabilities id write} {
         }
         ::ttrek::web::adapters::bind_instances commands $catalog $prefixes $services $uid
     }
+    if {$write && $uid ne {} && [dict exists $site aws]} {
+        ::ttrek::web::adapters::bind_aws commands [dict get $site aws] $serviceCapabilities
+    }
     if {$write && $uid ne {} && [dict exists $site patch_tasks]} {
         set allowed {}
         dict for {alias spec} [dict get $site patch_tasks] {

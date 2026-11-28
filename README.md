@@ -15,7 +15,7 @@ proc ::app::home {request params user} {
 The trusted launcher declares the modules and routes. This example can run without accounts, payment keys, or a schema.
 
 ```tcl
-package require ttrek-web-host 0.1.2
+package require ttrek-web-host 0.1.3
 set root [file dirname [file normalize [info script]]]
 set app [dict create package cards root $root modules cards database cards.sqlite3 \
     public home routes {GET / home} handler ::app::home]
@@ -67,3 +67,5 @@ See the `example-shop` launcher for the complete storefront configuration. Run `
 A launcher may declare extra `config_sections` to retain named INI sections in the site configuration. A trusted `prepare_site` command receives the site dictionary and initialization flag after widget registration and before app routes capture the site. It returns the site with additional mounts. The matching `release_site` command accepts the site during cleanup. A launcher may supply a stable `account_keys` dictionary when account keys are provided by its deployment.
 
 For member-scoped safe-interpreter services, place `prefix` and a trusted `service` command under `site member_mounts <package>@<instance>`. The host binds the package manifest's safe command to the current owner. For private patch tasks, set `site patch_tasks <alias>` to a dictionary with a trusted Lambda `target`, registered `task`, permitted `modes` and optional AWS client `options`. Declare `patch:<alias>` in the capabilities of a signed-in POST action to enable `patch invoke <alias> ?Event|RequestResponse? ?typedArguments?`. A trusted `bind_services` command may supply additional app-specific aliases. It receives the site, user, grants, action capabilities, route record ID and write flag.
+
+Trusted site setup can put `lambda`, `sqs` and `ses` service configurations in the site's `aws` dictionary, using the format in the ttrek-web-adapters README. On an authenticated write route, its declared capabilities select the safe AWS commands. For example, `aws_lambda:images.resize` grants that one task, and `aws_sqs` grants sending to the site's configured queue. Supply the SES sender and approved recipients from trusted application settings. A request-specific binding hook can narrow these to the current member.
