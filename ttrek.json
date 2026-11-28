@@ -9,7 +9,6 @@
     "ttrek-web-adapters": "^0.1.6",
     "ttrek-web-core": "^0.2.2",
     "ttrek-web-user": "^1.2.3",
-    "ttrek-web-payments": "^0.1.10",
     "ttrek-web-widgets": "^0.1.2",
     "tpersist": "^0.1.13",
     "tpersist-sqlite": "^0.1.9",
