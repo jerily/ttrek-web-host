@@ -86,17 +86,19 @@ proc ::ttrek::web::host::run {runtime handler request params user {db {}} {write
         foreach name [dict keys $bindings] {dict set aliases $name [list $invocation call $name]}
         ::ttrek::web::adapters::bind_request $child [list $invocation call persist] $aliases
         set command [list $handler $request $params $user]
-        if {$write && $transactions eq "request"} {
-            return [::tpersist::db_transaction $db {
-                if {$lock ne {}} {::tpersist::db_execute $db $lock}
-                set result [interp eval $child $command]
-                if {$finish ne {}} {set result [{*}$finish $result]}
-                set result
-            }]
+        ::ttrek::web::adapters::with_request {
+            if {$write && $transactions eq "request"} {
+                return [::tpersist::db_transaction $db {
+                    if {$lock ne {}} {::tpersist::db_execute $db $lock}
+                    set result [interp eval $child $command]
+                    if {$finish ne {}} {set result [{*}$finish $result]}
+                    set result
+                }]
+            }
+            set result [interp eval $child $command]
+            if {$finish ne {}} {return [{*}$finish $result]}
+            return $result
         }
-        set result [interp eval $child $command]
-        if {$finish ne {}} {return [{*}$finish $result]}
-        return $result
     } finally {
         interp delete $child
         if {[info exists invocation]} {$invocation destroy}
