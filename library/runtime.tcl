@@ -59,6 +59,7 @@ oo::class create ::ttrek::web::host::Invocation {
                     if {$name eq "atomic" && [llength $code] == 2 && [lindex $code 1] in {400 401 403 404 409 422}} {
                         return -code error -errorcode $code $message
                     }
+                    puts stderr "web host: operation $name failed\n[dict get $options -errorinfo]"
                     return -code error -errorcode {TTREK HOST} "Host operation failed."
                 }
             }
