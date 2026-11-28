@@ -136,6 +136,16 @@ test patch-access {only explicitly granted aliases reach an authenticated writab
     return $output
 } -result {1 0 0 0}
 
+test aws-access {AWS commands require both trusted service bindings and a writable member route grant} -body {
+    set configured [dict replace $site aws {sqs {client ::list queue_url queue-one} ses {client ::list from app@example.org recipients member@example.org}}]
+    set output {}
+    foreach {member caps write} {{id seller} aws_sqs true {id seller} aws_ses true {} aws_sqs true {id seller} aws_ses false {id seller} {} true} {
+        set commands [::ttrek::web::host::bindings $configured $member {} $caps {} $write]
+        lappend output [dict keys $commands aws_*]
+    }
+    return $output
+} -result {aws_sqs aws_ses {} {} {}}
+
 ::ttrek::web::host::close_site $site
 ::tcltest::removeDirectory $root
 set failed $::tcltest::numTests(Failed)
