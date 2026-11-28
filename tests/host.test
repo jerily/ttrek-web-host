@@ -1,5 +1,5 @@
 package require tcltest
-package require ttrek-web-host 0.1.1
+package require ttrek-web-host 1.0.0
 namespace import ::tcltest::test
 
 # A second standalone application with a public route, no account or payment mounts.
@@ -141,10 +141,10 @@ test aws-access {AWS commands require both trusted service bindings and a writab
     set output {}
     foreach {member caps write} {{id seller} aws_sqs true {id seller} aws_ses true {} aws_sqs true {id seller} aws_ses false {id seller} {} true} {
         set commands [::ttrek::web::host::bindings $configured $member {} $caps {} $write]
-        lappend output [dict keys $commands aws_*]
+        lappend output [dict exists $commands aws]
     }
     return $output
-} -result {aws_sqs aws_ses {} {} {}}
+} -result {1 1 0 0 0}
 
 ::ttrek::web::host::close_site $site
 ::tcltest::removeDirectory $root
