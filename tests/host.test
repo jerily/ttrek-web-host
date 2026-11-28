@@ -126,6 +126,16 @@ test database-validation {reject unknown dialects and misplaced driver options b
     list $failures [dict get $options db_dialect] [dict get $options mysql -database]
 } -result {{1 1 1} mysql cards}
 
+test patch-access {only explicitly granted aliases reach an authenticated writable handler} -body {
+    set configured [dict replace $site patch_tasks {resize {target shop:LIVE task images.resize modes Event}}]
+    set output {}
+    foreach {member caps writable} {{id seller} patch:resize true {id seller} patch:other true {} patch:resize true {id seller} patch:resize false} {
+        set available [::ttrek::web::host::bindings $configured $member {} $caps {} $writable]
+        lappend output [dict exists $available patch]
+    }
+    return $output
+} -result {1 0 0 0}
+
 ::ttrek::web::host::close_site $site
 ::tcltest::removeDirectory $root
 set failed $::tcltest::numTests(Failed)

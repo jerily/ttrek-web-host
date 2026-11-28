@@ -15,6 +15,7 @@ proc ::ttrek::web::host::app_runtime {app templates} {
     return [dict replace $definitions($key) templates $templates]
 }
 
+# Load site and declared service sections using the trusted launcher defaults.
 proc ::ttrek::web::host::configuration {app {file {}}} {
     package require tconfig::decrypt 1.0.2
     set root [dict get $app root]
@@ -39,6 +40,7 @@ proc ::ttrek::web::host::configuration {app {file {}}} {
         }
     }
     set config [dict merge [dict get $sections site] [dict getdef $sections payments {}] [dict getdef $sections user {}]]
+    foreach section [dict getdef $app config_sections {}] {dict set config $section [dict get $sections $section]}
     dict set config database [dict get $sections database]
     dict set config groups [dict getdef $sections groups {}]
     set mode local
@@ -171,9 +173,10 @@ proc ::ttrek::web::host::open_payments {siteVar config} {
         -secret_config [dict create stripe_secret_key [dict get $config stripe_secret_key]]]
 }
 
+# Open account, database and application services before installing routes.
 proc ::ttrek::web::host::open_site {app config initialize} {
     package require ttrek-web-user 1.2.3
-    package require ttrek-web-widgets 0.1.1
+    package require ttrek-web-widgets 0.1.2
     package require tpathexp 1.2
     package require topenapi 0.2.0
     set root [dict get $app root]
@@ -206,9 +209,13 @@ proc ::ttrek::web::host::open_site {app config initialize} {
         if {$dialect ne "sqlite"} {error "Could not open the configured $dialect database."}
         return -options $opts $message
     }
-    set site [dict create app $app db $db config [dict remove $config stripe_secret_key database]]
+    set site [dict create app $app db $db config [dict remove $config stripe_secret_key database account_keys]]
     try {
-        if {$accounts} {set bundle [keys $directory $db $existingFile $initialize]}
+        if {$accounts} {
+            if {[dict exists $config account_keys]} {
+                set bundle [dict get $config account_keys]
+            } else {set bundle [keys $directory $db $existingFile $initialize]}
+        }
         if {$initialize} {
             if {$accounts} {::ttrek::web::user::initdb $db [dict create db_dialect $dialect]}
             if {$payments} {::ttrek::web::payments::initdb $db}
@@ -243,13 +250,14 @@ proc ::ttrek::web::host::open_site {app config initialize} {
             dict set site widgets $registry
             foreach provider [dict get $app widgets] {
                 if {$provider eq "ttrek-web-user"} {
-                    $registry register $provider $auth -templates [dict get $auth -config templates]
+                    $registry register $provider $auth -templates [dict get $auth -templates]
                 } else {
                     $registry register $provider $auth -connection $db -templates $templates
                 }
             }
             dict set site elements [::ttrek::web::widgets::catalog [dict get $app widgets]]
         }
+        if {[dict exists $app prepare_site]} {set site [{*}[dict get $app prepare_site] $site $initialize]}
         routes $site $router
     } on error {message opts} {
         close_site $site
@@ -258,7 +266,9 @@ proc ::ttrek::web::host::open_site {app config initialize} {
     return $site
 }
 
+# Release application mounts and all host-owned resources.
 proc ::ttrek::web::host::close_site {site} {
+    if {[dict exists $site app release_site]} {{*}[dict get $site app release_site] $site}
     if {[dict exists $site router]} {[dict get $site router] destroy}
     if {[dict exists $site widgets]} {[dict get $site widgets] destroy}
     foreach validator [dict values [dict getdef $site validators {}]] {$validator destroy}

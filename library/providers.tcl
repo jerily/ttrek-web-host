@@ -82,6 +82,7 @@ proc ::ttrek::web::host::payment_call {service uid allowed checkout operation ar
 # Trusted code fixes the buyer and checkout before exposing any provider operations.
 proc ::ttrek::web::host::bindings {site user grants capabilities id write} {
     set uid [dict getdef $user id {}]
+    set serviceCapabilities $capabilities
     if {!$write} {
         set capabilities [lmap name $capabilities {
             if {$name ni {review_tag open_record checkout_page}} continue
@@ -126,6 +127,31 @@ proc ::ttrek::web::host::bindings {site user grants capabilities id write} {
     # The safe widget command takes an explicit "collect" operation.
     if {[dict size [dict getdef $site elements {}]]} {
         dict set commands widget [list ::ttrek::web::adapters::widget_command [dict get $site elements]]
+    }
+    if {[dict exists $site member_mounts]} {
+        set prefixes {}
+        set services {}
+        set catalog {}
+        dict for {instance mount} [dict get $site member_mounts] {
+            dict set catalog [lindex [split $instance @] 0] true
+            dict set prefixes $instance [dict get $mount prefix]
+            dict set services $instance [dict get $mount service]
+        }
+        ::ttrek::web::adapters::bind_instances commands $catalog $prefixes $services $uid
+    }
+    if {$write && $uid ne {} && [dict exists $site patch_tasks]} {
+        set allowed {}
+        dict for {alias spec} [dict get $site patch_tasks] {
+            if {"patch:$alias" in $serviceCapabilities} {dict set allowed $alias $spec}
+        }
+        if {[dict size $allowed]} {
+            package require ttrek-web-patch 0.1.0
+            dict set commands patch [list ::ttrek::web::patch::command $allowed]
+        }
+    }
+    if {[dict exists $site app bind_services]} {
+        set extra [{*}[dict get $site app bind_services] $site $user $grants $serviceCapabilities $id $write]
+        set commands [dict merge $commands $extra]
     }
     return $commands
 }
@@ -177,10 +203,13 @@ proc ::ttrek::web::host::run_job {site} {
     }
 }
 
+# Translate errors from the safe handler and mounted services to HTTP responses.
 proc ::ttrek::web::host::dispatch {site action request context params} {
     try {
         handle $site $action $request $context $params
     } trap {WEB USER} {message opts} {
+        ::ttrek::web::user::response [lindex [dict get $opts -errorcode] 2] $message text/plain
+    } trap {WEB FILES} {message opts} {
         ::ttrek::web::user::response [lindex [dict get $opts -errorcode] 2] $message text/plain
     } trap {WEB PAYMENTS} {message opts} {
         ::ttrek::web::user::response [lindex [dict get $opts -errorcode] 2] $message text/plain
