@@ -135,12 +135,11 @@ proc ::ttrek::web::host::bindings {site user grants capabilities id write} {
         dict for {instance mount} [dict get $site member_mounts] {
             dict set catalog [lindex [split $instance @] 0] true
             dict set prefixes $instance [dict get $mount prefix]
-            dict set services $instance [dict get $mount service]
+            set service [dict get $mount service]
+            if {$write && $uid ne {} && [dict exists $mount write_service]} {set service [dict get $mount write_service]}
+            dict set services $instance $service
         }
         ::ttrek::web::adapters::bind_instances commands $catalog $prefixes $services $uid
-    }
-    if {$write && $uid ne {} && [dict exists $site aws]} {
-        ::ttrek::web::adapters::bind_aws commands [dict get $site aws] $serviceCapabilities
     }
     if {$write && $uid ne {} && [dict exists $site patch_tasks]} {
         set allowed {}
