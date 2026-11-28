@@ -15,7 +15,7 @@ proc ::app::home {request params user} {
 The trusted launcher declares the modules and routes. This example can run without accounts, payment keys, or a schema.
 
 ```tcl
-package require ttrek-web-host 1.0.0
+package require ttrek-web-host 0.1.3
 set root [file dirname [file normalize [info script]]]
 set app [dict create package cards root $root modules cards database cards.sqlite3 \
     public home routes {GET / home} handler ::app::home]
