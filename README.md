@@ -15,7 +15,7 @@ proc ::app::home {request params user} {
 The trusted launcher declares the modules and routes. This example can run without accounts, payment keys, or a schema.
 
 ```tcl
-package require ttrek-web-host 0.1.4
+package require ttrek-web-host 0.1.5
 set root [file dirname [file normalize [info script]]]
 set app [dict create package cards root $root modules cards database cards.sqlite3 \
     public home routes {GET / home} handler ::app::home]
@@ -57,6 +57,8 @@ The standalone router builds the handler's request with `method`, `path`, `actio
 Declare a tpersist JSON file under `schema` to enable app queries. The persistence broker checks table and column references against that schema. SELECT operations return up to 100 rows per page. Apply the authenticated owner's predicates in the handler for private data. Only an authenticated same-origin POST receives request write access. By default a writable invocation runs in one transaction. List actions that perform provider I/O under `scoped_transactions` to commit short local operations independently. In scoped mode the broker permits writes only inside `atomic`. The safe command `atomic [list ::app::procedure arg ...]` executes the child procedure inside a host-owned transaction. Errors roll back before returning to the caller. A configured `mode_guard` also locks the guard row before the child reads (SQLite takes a database write lock).
 
 ## Mounted services
+
+On HTTP routes with accounts enabled, safe handlers can call `csrf issue` and `csrf verify $token`. The host also supplies `dict get $request csrf` and verifies form POSTs before dispatch.
 
 An application can opt into `accounts_enabled` and `payments_enabled`, register widget providers, supply OpenAPI operations and declare required permissions per action. The host binds each provider's manifest-declared handler command for the current user. The `capabilities` dictionary selects additional operations per route. A `record` declaration names the table, owner, key, encrypted field and purpose. An optional sharing table authorizes other readers. A `billing` declaration relates an app record and buyer to their provider checkout. Routes request only the operations they use.
 
