@@ -295,8 +295,8 @@ proc ::ttrek::web::host::respond {context request} {
         try {
             set router [dict get $site router]
             set result [::ttrek::web::user::with_request [dict get $request method] [list $router dispatch $request $context]]
-        } on error {} {
-            puts stderr {web host: request failed}
+        } on error {message options} {
+            puts stderr "web host: request failed\n[dict get $options -errorinfo]"
             set result [::ttrek::web::core::response 500 "Internal server error." text/plain]
         }
     }
