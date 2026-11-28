@@ -1,6 +1,6 @@
 package require Tcl 9.1
-package require ttrek-web-adapters 0.1.4
-package require ttrek-web-core 0.2.1
+package require ttrek-web-adapters 0.1.5
+package require ttrek-web-core 0.2.2
 package require tpersist 0.1.13
 
 # On glibc, loading Tink first can exhaust the static TLS space needed by
@@ -13,4 +13,4 @@ namespace eval ::ttrek::web::host {
     }
     unset module
 }
-package provide ttrek-web-host 0.1.1
+package provide ttrek-web-host 0.1.2
