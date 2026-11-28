@@ -15,7 +15,7 @@ proc ::app::home {request params user} {
 The trusted launcher declares the modules and routes. This example can run without accounts, payment keys, or a schema.
 
 ```tcl
-package require ttrek-web-host 0.1.5
+package require ttrek-web-host 0.1.6
 set root [file dirname [file normalize [info script]]]
 set app [dict create package cards root $root modules cards database cards.sqlite3 \
     public home routes {GET / home} handler ::app::home]
@@ -58,7 +58,7 @@ Declare a tpersist JSON file under `schema` to enable app queries. The persisten
 
 ## Mounted services
 
-On HTTP routes with accounts enabled, safe handlers can call `csrf issue` and `csrf verify $token`. The host also supplies `dict get $request csrf` and verifies form POSTs before dispatch.
+On HTTP routes with accounts enabled, the host passes the account mount and request to `ttrek-web-adapters`. The host verifies form POSTs before dispatch and supplies the form token in `dict get $request csrf`.
 
 An application can opt into `accounts_enabled` and `payments_enabled`, register widget providers, supply OpenAPI operations and declare required permissions per action. The host binds each provider's manifest-declared handler command for the current user. The `capabilities` dictionary selects additional operations per route. A `record` declaration names the table, owner, key, encrypted field and purpose. An optional sharing table authorizes other readers. A `billing` declaration relates an app record and buyer to their provider checkout. Routes request only the operations they use.
 

@@ -284,9 +284,7 @@ proc ::ttrek::web::host::handle {site action request context params} {
         refresh $site $handler $capabilitiesForRefresh $params $user
     }
     set commands [bindings $site $user $grants $capabilities [dict getdef $params id {}] $write]
-    if {$auth ne {}} {
-        dict set commands csrf [list ::ttrek::web::core::csrf_command [list ::ttrek::web::user::csrf $auth] $request $context]
-    }
+    ::ttrek::web::adapters::bind_http commands $auth $request $context
     set input [dict create action $action path [dict get $request path] method $method csrf $csrf input [dict create body $form]]
     set transactions [expr {$action in [dict getdef $app scoped_transactions {}] ? "scoped" : "request"}]
     set finish [list ::ttrek::web::host::finish $site $user $request $context $params $capabilities $csrf]
