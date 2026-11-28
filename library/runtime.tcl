@@ -104,7 +104,6 @@ proc ::ttrek::web::host::run {runtime handler request params user {db {}} {write
 }
 
 proc ::ttrek::web::host::response {result {widgets {}} {request {}} {context {}} {templates {}}} {
-    package require ttrek-web-user 1.2.3
     if {[llength $result] == 4 && [lindex $result 0] eq "widget-page"} {
         lassign $result type name fields plan
         if {$widgets eq {} || ![dict exists $templates $name]} {error "Unavailable widget page"}
@@ -117,7 +116,7 @@ proc ::ttrek::web::host::response {result {widgets {}} {request {}} {context {}}
     if {[llength $result] == 2} {
         lassign $result status path
         if {$status ni {302 303} || ![local_path $path]} {error "Invalid redirect"}
-        set response [::ttrek::web::user::response $status {}]
+        set response [::ttrek::web::core::response $status {}]
         dict set response headers location $path
         return $response
     }
@@ -126,7 +125,7 @@ proc ::ttrek::web::host::response {result {widgets {}} {request {}} {context {}}
         $type ni {text/plain text/html application/json} || ($status == 204 && $body ne {}) ||
         [string length [encoding convertto utf-8 $body]] > 1048576} {error "Invalid handler response"}
     if {$type eq "application/json" && $status != 204} {::tjson::json_to_typed -maxbytes 1048576 -maxdepth 32 $body}
-    return [::ttrek::web::user::response $status $body "$type; charset=utf-8"]
+    return [::ttrek::web::core::response $status $body "$type; charset=utf-8"]
 }
 
 proc ::ttrek::web::host::local_path {path} {

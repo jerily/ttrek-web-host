@@ -19,7 +19,7 @@ proc ::ttrek::web::host::routes {site router} {
 }
 
 proc ::ttrek::web::host::asset {asset request context params} {
-    ::ttrek::web::user::response 200 [dict get $asset body] [dict get $asset type]
+    ::ttrek::web::core::response 200 [dict get $asset body] [dict get $asset type]
 }
 
 # Widgets are also callable by a different mounted registry, with its own account store.
@@ -210,20 +210,20 @@ proc ::ttrek::web::host::run_job {site} {
 proc ::ttrek::web::host::dispatch {site action request context params} {
     try {
         handle $site $action $request $context $params
-    } trap {WEB USER} {message opts} {
-        ::ttrek::web::user::response [lindex [dict get $opts -errorcode] 2] $message text/plain
+    } trap {WEB CORE} {message opts} - trap {WEB USER} {message opts} {
+        ::ttrek::web::core::response [lindex [dict get $opts -errorcode] 2] $message text/plain
     } trap {WEB FILES} {message opts} {
-        ::ttrek::web::user::response [lindex [dict get $opts -errorcode] 2] $message text/plain
+        ::ttrek::web::core::response [lindex [dict get $opts -errorcode] 2] $message text/plain
     } trap {WEB PAYMENTS} {message opts} {
-        ::ttrek::web::user::response [lindex [dict get $opts -errorcode] 2] $message text/plain
+        ::ttrek::web::core::response [lindex [dict get $opts -errorcode] 2] $message text/plain
     } trap {TTREK DATA} {message opts} {
-        ::ttrek::web::user::response [lindex [dict get $opts -errorcode] 2] $message text/plain
-    } trap TOPENAPI {} {::ttrek::web::user::response 400 "Invalid request." text/plain} \
-      trap STRIPE {} {::ttrek::web::user::response 502 "Stripe is unavailable. Your order can be retried." text/plain} \
+        ::ttrek::web::core::response [lindex [dict get $opts -errorcode] 2] $message text/plain
+    } trap TOPENAPI {} {::ttrek::web::core::response 400 "Invalid request." text/plain} \
+      trap STRIPE {} {::ttrek::web::core::response 502 "Stripe is unavailable. Your order can be retried." text/plain} \
       on error {message opts} {
         lassign [dict get $opts -errorcode] domain status
         if {$domain ne [dict getdef $site app error_domain {}] || $status ni {400 401 403 404 409 422}} {return -options $opts $message}
-        ::ttrek::web::user::response $status $message text/plain
+        ::ttrek::web::core::response $status $message text/plain
     }
 }
 
@@ -250,7 +250,7 @@ proc ::ttrek::web::host::handle {site action request context params} {
     set csrf {}
     if {$uid ne {}} {set csrf [::ttrek::web::user::csrf $auth issue $request $context {}]}
     if {$method eq "POST"} {
-        set form [::ttrek::web::user::form $request 24576]
+        set form [::ttrek::web::core::form $request 24576]
         if {$auth eq {} || ![::ttrek::web::user::csrf $auth verify $request $context [dict getdef $form csrf {}]]} {fail 403 "Invalid form token."}
     }
     dict set request httpMethod $method
@@ -271,13 +271,13 @@ proc ::ttrek::web::host::handle {site action request context params} {
     }
     if {[dict exists $site assets $action]} {
         lassign [dict get $site assets $action] mime body
-        return [::ttrek::web::user::response 200 $body $mime]
+        return [::ttrek::web::core::response 200 $body $mime]
     }
     if {[dict getdef $app provider_assets $action {}] eq "payments"} {
         return [::ttrek::web::payments::dispatch [dict get $site payments] asset $request $context $params]
     }
     set write [expr {$method eq "POST" && $uid ne {} &&
-        [::ttrek::web::user::header $request origin] eq [dict get $site config origin]}]
+        [::ttrek::web::core::header $request origin] eq [dict get $site config origin]}]
     set capabilities [dict getdef $app capabilities $action {}]
     if {$method eq "POST" && !$write} {fail 403 "Expected a signed-in same-origin POST."}
     if {[dict exists $app refresh $action]} {

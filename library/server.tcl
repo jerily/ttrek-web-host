@@ -50,7 +50,7 @@ proc ::ttrek::web::host::configuration {app {file {}}} {
     dict set config groups [dict getdef $sections groups {}]
     set mode local
     if {[dict getdef $app payments_enabled false]} {
-        package require ttrek-web-payments 0.1.10
+        package require ttrek-web-payments 0.1.11
         set config [dict merge $config [::ttrek::web::payments::stripe_keys [dict get $config stripe_publishable_key] [dict get $config stripe_secret_key]]]
         set mode [dict get $config mode]
     }
@@ -61,7 +61,7 @@ proc ::ttrek::web::host::configuration {app {file {}}} {
     dict set config local $local
     dict set config data_directory [file normalize [dict get $config data_directory]]
     if {[dict getdef $app accounts_enabled false]} {
-        package require ttrek-web-user 1.2.3
+        package require ttrek-web-user 2.0.0
         ::ttrek::web::user::access_config [dict get $config groups] [dict getdef $app permissions {}]
     }
     return $config
@@ -106,7 +106,7 @@ proc ::ttrek::web::host::keys {directory db existingFile initialize} {
         set fd [open $file {WRONLY CREAT EXCL} 0600]
         try {puts $fd $bundle} finally {close $fd}
     }
-    return [::ttrek::web::user::read_text $file]
+    return [::ttrek::web::core::read_text $file]
 }
 
 proc ::ttrek::web::host::install_guard {siteVar app config initialize} {
@@ -180,8 +180,8 @@ proc ::ttrek::web::host::open_payments {siteVar config} {
 
 # Open account, database and application services before installing routes.
 proc ::ttrek::web::host::open_site {app config initialize} {
-    package require ttrek-web-user 1.2.3
-    package require ttrek-web-widgets 0.1.2
+    package require ttrek-web-user 2.0.0
+    package require ttrek-web-widgets 0.1.3
     package require tpathexp 1.2
     package require topenapi 0.2.0
     set root [dict get $app root]
@@ -189,7 +189,7 @@ proc ::ttrek::web::host::open_site {app config initialize} {
     set accounts [dict getdef $app accounts_enabled false]
     set payments [dict getdef $app payments_enabled false]
     if {$payments && !$accounts} {error "The payments mount requires accounts."}
-    if {$payments} {package require ttrek-web-payments 0.1.10}
+    if {$payments} {package require ttrek-web-payments 0.1.11}
     set options [database_options $app $config $initialize]
     set dialect [dict get $options db_dialect]
     if {$accounts} {
@@ -231,18 +231,18 @@ proc ::ttrek::web::host::open_site {app config initialize} {
         dict set site router $router
         set templates {}
         foreach template [glob -nocomplain -directory [file join $root templates] *.jinja] {
-            dict set templates [file tail $template] [::ttrek::web::user::read_text $template]
+            dict set templates [file tail $template] [::ttrek::web::core::read_text $template]
         }
         dict set site templates $templates
         dict set site runtime [app_runtime $app $templates]
         dict for {action spec} [dict getdef $app assets {}] {
             lassign $spec filename mime
-            dict set site assets $action [list $mime [::ttrek::web::user::read_text [file join $root $filename]]]
+            dict set site assets $action [list $mime [::ttrek::web::core::read_text [file join $root $filename]]]
         }
         if {$accounts} {open_accounts site $config $initialize $bundle}
         if {$payments} {open_payments site $config}
         if {[dict exists $app operations]} {
-            set operations [::ttrek::web::user::read_operations [file join $root [dict get $app operations]] {}]
+            set operations [::ttrek::web::core::read_operations [file join $root [dict get $app operations]] {}]
             dict for {action operation} $operations {
                 dict set site validators $action [::topenapi::compile $operation]
             }
@@ -288,8 +288,8 @@ proc ::ttrek::web::host::worker {open config} {variable site [{*}$open $config f
 proc ::ttrek::web::host::respond {context request} {
     variable site
     set origin [dict get $site config origin]
-    if {![string equal -nocase [::ttrek::web::user::header $request host] [lindex [split $origin /] 2]]} {
-        set result [::ttrek::web::user::response 403 "Use the configured origin." text/plain]
+    if {![string equal -nocase [::ttrek::web::core::header $request host] [lindex [split $origin /] 2]]} {
+        set result [::ttrek::web::core::response 403 "Use the configured origin." text/plain]
     } else {
         dict set request method [dict get $request httpMethod]
         try {
@@ -297,7 +297,7 @@ proc ::ttrek::web::host::respond {context request} {
             set result [::ttrek::web::user::with_request [dict get $request method] [list $router dispatch $request $context]]
         } on error {} {
             puts stderr {web host: request failed}
-            set result [::ttrek::web::user::response 500 "Internal server error." text/plain]
+            set result [::ttrek::web::core::response 500 "Internal server error." text/plain]
         }
     }
     ::twebserver::return_response [dict get $context conn] $result
