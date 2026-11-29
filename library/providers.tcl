@@ -67,7 +67,7 @@ proc ::ttrek::web::host::review_tag {store purpose uid terms} {
 
 proc ::ttrek::web::host::payment_call {service uid allowed checkout operation args} {
     if {$operation ni $allowed} {fail 403 "Payment operation unavailable."}
-    if {$operation ne "order_checkout" && ($checkout eq {} || [lindex $args 0] ne $checkout)} {fail 404 "Checkout not found."}
+    if {$operation ni {order_checkout create_offer} && ($checkout eq {} || [lindex $args 0] ne $checkout)} {fail 404 "Checkout not found."}
     switch -- $operation {
         submit - close_checkout {if {[llength $args] != 1} {fail 422 "Expected one checkout ID."}}
         payment_status {
@@ -107,8 +107,10 @@ proc ::ttrek::web::host::bindings {site user grants capabilities id write} {
             set checkout [dict getdef $record [dict get $billing checkout] {}]
         }
         set backend [list ::ttrek::web::host::payment_call [dict get $site payments] $uid]
+        set access [expr {$write && $uid ne {}}]
+        if {$access && "app.admin" in $grants && "create_offer" in $capabilities} {set access catalog_admin}
         ::ttrek::web::adapters::bind commands $mounts $mounts ttrek-web-payments [list expr true] \
-            [expr {$write && $uid ne {}}] [list {*}$backend $capabilities $checkout]
+            $access [list {*}$backend $capabilities $checkout]
         foreach {name operation} {checkout_submit submit checkout_recover payment_status} {
             if {$uid ne {} && $name in $capabilities} {
                 dict set commands $name [list {*}$backend [list $operation] $checkout $operation]
