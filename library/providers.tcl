@@ -76,11 +76,15 @@ proc ::ttrek::web::host::payment_call {service uid allowed checkout operation ar
             }
         }
     }
+    switch -- $operation {
+        checkout_submit {set operation submit}
+        checkout_recover {set operation payment_status}
+    }
     $service $operation $uid {*}$args
 }
 
 # Trusted code fixes the buyer and checkout before exposing any provider operations.
-proc ::ttrek::web::host::bindings {site user grants capabilities id write} {
+proc ::ttrek::web::host::bindings {site user grants capabilities id write {request {}} {context {}}} {
     set uid [dict getdef $user id {}]
     set serviceCapabilities $capabilities
     if {!$write} {
@@ -109,6 +113,10 @@ proc ::ttrek::web::host::bindings {site user grants capabilities id write} {
         set backend [list ::ttrek::web::host::payment_call [dict get $site payments] $uid]
         set access [expr {$write && $uid ne {}}]
         if {$access && "app.admin" in $grants && "create_offer" in $capabilities} {set access catalog_admin}
+        if {$write && $uid ne {}} {
+            set actions [lsearch -all -inline -regexp $capabilities {^checkout_(submit|recover)$}]
+            set access [dict create access $access checkout_actions $actions]
+        }
         ::ttrek::web::adapters::bind commands $mounts $mounts ttrek-web-payments [list expr true] \
             $access [list {*}$backend $capabilities $checkout]
         foreach {name operation} {checkout_submit submit checkout_recover payment_status} {
@@ -137,8 +145,13 @@ proc ::ttrek::web::host::bindings {site user grants capabilities id write} {
         dict for {instance mount} [dict get $site member_mounts] {
             dict set catalog [lindex [split $instance @] 0] true
             dict set prefixes $instance [dict get $mount prefix]
-            set service [dict get $mount service]
-            if {$write && $uid ne {} && [dict exists $mount write_service]} {set service [dict get $mount write_service]}
+            if {[dict exists $mount request_service]} {
+                if {$request eq {}} {continue}
+                set service [list {*}[dict get $mount request_service] $request $context [expr {$write && $uid ne {}}]]
+            } else {
+                set service [dict get $mount service]
+                if {$write && $uid ne {} && [dict exists $mount write_service]} {set service [dict get $mount write_service]}
+            }
             dict set services $instance $service
         }
         ::ttrek::web::adapters::bind_instances commands $catalog $prefixes $services $uid
@@ -149,8 +162,7 @@ proc ::ttrek::web::host::bindings {site user grants capabilities id write} {
             if {"patch:$alias" in $serviceCapabilities} {dict set allowed $alias $spec}
         }
         if {[dict size $allowed]} {
-            package require ttrek-web-patch 0.1.0
-            dict set commands patch [list ::ttrek::web::patch::command $allowed]
+            set commands [dict merge $commands [::ttrek::web::adapters::registered_command ttrek-web-patch $allowed]]
         }
     }
     if {[dict exists $site app bind_services]} {
@@ -285,7 +297,7 @@ proc ::ttrek::web::host::handle {site action request context params} {
         lassign [dict get $app refresh $action] handler capabilitiesForRefresh
         refresh $site $handler $capabilitiesForRefresh $params $user
     }
-    set commands [bindings $site $user $grants $capabilities [dict getdef $params id {}] $write]
+    set commands [bindings $site $user $grants $capabilities [dict getdef $params id {}] $write $request $context]
     ::ttrek::web::adapters::bind_http commands $auth $request $context
     set input [dict create action $action path [dict get $request path] method $method csrf $csrf input [dict create body $form]]
     set transactions [expr {$action in [dict getdef $app scoped_transactions {}] ? "scoped" : "request"}]
