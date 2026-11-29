@@ -84,8 +84,9 @@ proc ::ttrek::web::host::run {runtime handler request params user {db {}} {write
         set prefix [list ::ttrek::web::host::persist $db [dict get $runtime tables]]
         set invocation [Invocation new $bindings $prefix $write $transactions]
         set aliases {}
-        foreach name [dict keys $bindings] {dict set aliases $name [list $invocation call $name]}
-        ::ttrek::web::adapters::bind_request $child [list $invocation call persist] $aliases
+        if {[dict exists $bindings -route-packages]} {dict set aliases -route-packages [dict get $bindings -route-packages]}
+        foreach name [dict keys [dict remove $bindings -route-packages]] {dict set aliases $name [list $invocation call $name]}
+        ::ttrek::web::adapters::bind_request $child [list $invocation call persist] $aliases $request $user
         set command [list $handler $request $params $user]
         ::ttrek::web::adapters::with_request {
             if {$write && $transactions eq "request"} {
