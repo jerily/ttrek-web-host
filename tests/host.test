@@ -117,6 +117,40 @@ password = fixture} override.ini $root]
     list [dict get $config port] $options
 } -result {8080 {db_dialect postgresql postgresql {-port 5433 -database cards -user reader -password fixture}}}
 
+test safe-interp-config {site overrides are accepted without entries in the base INI} -setup {
+    file mkdir [file join $root etc]
+    ::tcltest::makeFile {[site]
+origin = http://localhost
+listen_host = 127.0.0.1
+data_directory = data} etc/config.ini $root
+    set file [::tcltest::makeFile {[site]
+safe_interp_command_limit = 1
+safe_interp_time_limit = 30
+safe_interp_recursion_limit = 80} limits.ini $root]
+    set config [::ttrek::web::host::configuration $app $file]
+    dict set config data_directory [file join $root data]
+    set limited [::ttrek::web::host::open_site $app $config false]
+} -body {
+    set rt [dict get $limited runtime]
+    catch {::ttrek::web::host::run $rt ::app::exercise isolation {} {}} message opts
+    list [dict get $opts -errorcode] [dict get $rt interp_limits safe_interp_time_limit] \
+        [dict get $rt interp_limits safe_interp_recursion_limit] [exercise isolation]
+} -cleanup {
+    ::ttrek::web::host::close_site $limited
+} -result {{TCL LIMIT COMMANDS} 30 80 {0 {} {} {}}}
+
+test safe-interp-defaults {invalid updates preserve the defaults used by direct callers} -setup {
+    set saved [::ttrek::web::host::configure]
+    set direct [::ttrek::web::host::initialize [list [file join $root library cards.tcl]] {}]
+} -body {
+    ::ttrek::web::host::configure safe_interp_command_limit 1
+    set invalid [catch {::ttrek::web::host::configure safe_interp_command_limit 500000 safe_interp_time_limit 0}]
+    catch {::ttrek::web::host::run $direct ::app::exercise isolation {} {}} message opts
+    list $invalid [dict get $opts -errorcode]
+} -cleanup {
+    ::ttrek::web::host::configure {*}$saved
+} -result {1 {TCL LIMIT COMMANDS}}
+
 test database-validation {reject unknown dialects and misplaced driver options before connecting} -body {
     set failures {}
     foreach settings {{dialect other} {dialect mysql sslmode require} {dialect postgresql}} {

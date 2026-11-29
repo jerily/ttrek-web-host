@@ -31,6 +31,19 @@ The launcher path must be safe to source in each worker. Its `etc/config.ini` su
 `[site]` options `origin`, `listen_host`, `port`, and `data_directory`. Pass
 `--config file` to override them. Relative data paths resolve against the working directory.
 
+## Safe interpreter limits
+
+Set any of these properties in the trusted `[site]` section or the configuration dictionary passed to `open_site`. Each handler invocation on that site gets a fresh set of limits. Values must be positive integers.
+
+```ini
+[site]
+safe_interp_command_limit = 500000
+safe_interp_time_limit = 15
+safe_interp_recursion_limit = 150
+```
+
+These defaults allow 500,000 Tcl commands, 15 seconds, and 150 levels of recursion. To set interpreter-wide defaults, call `::ttrek::web::host::configure safe_interp_time_limit 30` in the trusted launcher loaded by each worker. Site settings override those defaults. Direct calls to `run` with a runtime from `initialize` use the current interpreter-wide defaults.
+
 ## Database configuration
 
 The host opens one connection per worker and one on the master for startup and scheduled jobs. By default SQLite uses the app's `database` filename under `data_directory`, a 5000 ms busy timeout and WAL. Override the filename with `path` and the timeout with `timeout` in `[database]`.

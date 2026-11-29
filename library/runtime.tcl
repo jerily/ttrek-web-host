@@ -1,3 +1,27 @@
+namespace eval ::ttrek::web::host {
+    variable interp_defaults {
+        safe_interp_command_limit 500000
+        safe_interp_time_limit 15
+        safe_interp_recursion_limit 150
+    }
+}
+
+proc ::ttrek::web::host::interp_limits {args} {
+    variable interp_defaults
+    set limits [::ttrek::web::core::options $interp_defaults {*}$args]
+    dict for {name value} $limits {
+        if {![string is integer -strict $value] || $value < 1 || $value > 2147483647} {
+            error "$name must be a positive 32-bit integer"
+        }
+    }
+    return $limits
+}
+
+proc ::ttrek::web::host::configure {args} {
+    variable interp_defaults
+    set interp_defaults [interp_limits {*}$args]
+}
+
 # All paths and command prefixes in this interface come from the trusted launcher.
 proc ::ttrek::web::host::initialize {modules templates {schema {}}} {
     set sources {}
@@ -70,12 +94,14 @@ oo::class create ::ttrek::web::host::Invocation {
 proc ::ttrek::web::host::run {runtime handler request params user {db {}} {write false} {bindings {}} {lock {}} {transactions request} {finish {}}} {
     if {$transactions ni {request scoped}} {error "Unknown transaction mode: $transactions"}
     if {$write && $db eq {}} {error "A write invocation needs a database"}
+    variable interp_defaults
+    set limits [dict getdef $runtime interp_limits $interp_defaults]
     set child [interp create -safe]
     try {
         ::ttrek::web::adapters::install $child [dict get $runtime templates]
-        interp recursionlimit $child 150
-        interp limit $child command -value 500000
-        interp limit $child time -seconds [expr {[clock seconds]+15}]
+        interp recursionlimit $child [dict get $limits safe_interp_recursion_limit]
+        interp limit $child command -value [dict get $limits safe_interp_command_limit]
+        interp limit $child time -seconds [expr {[clock seconds] + [dict get $limits safe_interp_time_limit]}]
         interp eval $child [dict get $runtime source]
         ::ttrek::web::adapters::check_handler $child $handler
         if {$write && $db ne {}} {
