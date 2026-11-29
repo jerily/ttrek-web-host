@@ -20,6 +20,8 @@ proc ::ttrek::web::host::configuration {app {file {}}} {
     package require tconfig::decrypt 1.0.2
     set root [dict get $app root]
     set sections [::tconfig::read_config [file join $root etc config.ini]]
+    variable interp_defaults
+    dict set sections site [dict merge $interp_defaults [dict get $sections site]]
     dict set sections database [dict merge {dialect sqlite} [dict getdef $sections database {}]]
     if {[dict getdef [array get ::env ENV] ENV LOCAL] eq "LOCAL"} {
         dict for {section defaults} [dict getdef $app local_defaults {}] {
@@ -184,6 +186,8 @@ proc ::ttrek::web::host::open_site {app config initialize} {
     package require ttrek-web-widgets 0.1.3
     package require tpathexp 1.2
     package require topenapi 0.2.0
+    variable interp_defaults
+    set limits [interp_limits {*}[dict filter $config key {*}[dict keys $interp_defaults]]]
     set root [dict get $app root]
     set directory [dict get $config data_directory]
     set accounts [dict getdef $app accounts_enabled false]
@@ -234,7 +238,7 @@ proc ::ttrek::web::host::open_site {app config initialize} {
             dict set templates [file tail $template] [::ttrek::web::core::read_text $template]
         }
         dict set site templates $templates
-        dict set site runtime [app_runtime $app $templates]
+        dict set site runtime [dict replace [app_runtime $app $templates] interp_limits $limits]
         dict for {action spec} [dict getdef $app assets {}] {
             lassign $spec filename mime
             dict set site assets $action [list $mime [::ttrek::web::core::read_text [file join $root $filename]]]
