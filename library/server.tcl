@@ -304,6 +304,8 @@ proc ::ttrek::web::host::respond {context request} {
             set result [::ttrek::web::core::response 500 "Internal server error." text/plain]
         }
     }
+    # A native mount can take ownership of the connection with open_stream.
+    if {[dict getdef $result streamed false]} {return}
     ::twebserver::return_response [dict get $context conn] $result
 }
 
