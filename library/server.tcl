@@ -21,7 +21,9 @@ proc ::ttrek::web::host::configuration {app {file {}}} {
     set root [dict get $app root]
     set sections [::tconfig::read_config [file join $root etc config.ini]]
     variable interp_defaults
-    dict set sections site [dict merge $interp_defaults [dict get $sections site]]
+    set siteDefaults $interp_defaults
+    if {[dict exists $app mount_manifest]} {dict set siteDefaults manifest [dict get $app mount_manifest]}
+    dict set sections site [dict merge $siteDefaults [dict get $sections site]]
     dict set sections database [dict merge {dialect sqlite} [dict getdef $sections database {}]]
     if {[dict getdef [array get ::env ENV] ENV LOCAL] eq "LOCAL"} {
         dict for {section defaults} [dict getdef $app local_defaults {}] {
@@ -32,6 +34,10 @@ proc ::ttrek::web::host::configuration {app {file {}}} {
         set overrides [::tconfig::read_config $file]
         if {[dict exists $overrides tconfig]} {set overrides [::tconfig::load_config $file]}
         dict for {section properties} $overrides {
+            if {[dict exists $app mount_manifest] && [string match mount@* $section]} {
+                dict set sections $section [dict merge [dict getdef $sections $section {}] $properties]
+                continue
+            }
             if {![dict exists $sections $section]} {error "Unknown configuration section: $section"}
             set defaults [dict get $sections $section]
             if {$section in {groups database}} {
@@ -48,6 +54,10 @@ proc ::ttrek::web::host::configuration {app {file {}}} {
     }
     set config [dict merge [dict get $sections site] [dict getdef $sections payments {}] [dict getdef $sections user {}]]
     foreach section [dict getdef $app config_sections {}] {dict set config $section [dict get $sections $section]}
+    if {[dict exists $app mount_manifest]} {
+        set manifest [file join $root [dict get $config manifest]]
+        set config [dict merge $config [composition $manifest [dict filter $sections key mount@*]]]
+    }
     dict set config database [dict get $sections database]
     dict set config groups [dict getdef $sections groups {}]
     set mode local
@@ -67,6 +77,50 @@ proc ::ttrek::web::host::configuration {app {file {}}} {
         ::ttrek::web::user::access_config [dict get $config groups] [dict getdef $app permissions {}]
     }
     return $config
+}
+
+# Keep public mount settings separate from native connection and policy options.
+proc ::ttrek::web::host::composition {manifest overrides} {
+    set document [::tjson::json_to_typed [::ttrek::web::core::read_text $manifest]]
+    lassign [dict get [lindex $document 1] mounts] type items
+    if {$type ne "L"} {error "Expected a list of mounts"}
+    set entries {}
+    set settings {}
+    foreach item $items {
+        set fields [::ttrek::web::core::fields $item {package S prefix S} {id S settings M}]
+        set package [lindex [dict get $fields package] 1]
+        set entry [dict create package $package prefix [lindex [dict get $fields prefix] 1]]
+        if {[dict exists $fields id]} {
+            set id [lindex [dict get $fields id] 1]
+            if {![regexp {^[a-z][a-z0-9_]{0,31}$} $id] || $id eq "default" || [dict exists $settings $id]} {
+                error "Invalid or duplicate mount ID: $id"
+            }
+            dict set entry id $id
+            set values {}
+            if {[dict exists $fields settings]} {
+                set values [::ttrek::web::core::mount_settings $package [dict get $fields settings]]
+            }
+            if {[dict exists $overrides mount@$id]} {
+                set ini [::ttrek::web::core::mount_ini_settings $package [dict get $overrides mount@$id]]
+                set values [dict merge $values $ini]
+                dict unset overrides mount@$id
+            }
+            dict set settings $id $values
+        } elseif {[dict exists $fields settings]} {error "Mount settings require an explicit ID for $package"}
+        lappend entries $entry
+    }
+    if {[dict size $overrides]} {error "Unknown mount section: [lindex [dict keys $overrides] 0]"}
+    return [dict create mount_entries $entries mount_settings $settings]
+}
+
+# Native account and payment services each have one installation per site.
+proc ::ttrek::web::host::service_settings {config package} {
+    foreach entry [dict getdef $config mount_entries {}] {
+        if {[dict get $entry package] eq $package && [dict exists $entry id]} {
+            return [dict get $config mount_settings [dict get $entry id]]
+        }
+    }
+    return {}
 }
 
 proc ::ttrek::web::host::database_fields {dialect} {
@@ -156,10 +210,10 @@ proc ::ttrek::web::host::open_accounts {siteVar config initialize bundle} {
     dict set site store $store
     if {$initialize} {::ttrek::web::user::sync_access $store [dict get $config groups] [dict getdef $app permissions {}]}
     set users [dict create account_home [dict get $app account_home] origin [dict get $config origin] title [dict get $app title] issuer [dict get $app title] \
-        email_login_enabled [dict get $config email_login_enabled] \
-        login_after_email_verification [dict get $config login_after_email_verification] \
         master_template [dict get $templates [dict get $app layout]] email_from [dict get $config email_from] \
         email_region [dict get $config email_region] email_enabled [expr {[dict get $config email_from] ne {}}]]
+    set users [dict merge [dict filter $config key email_login_enabled login_after_email_verification] \
+        $users [service_settings $config ttrek-web-user]]
     dict set site auth [::ttrek::web::user::mount $router -store $store -config $users]
 }
 
@@ -169,7 +223,8 @@ proc ::ttrek::web::host::open_payments {siteVar config} {
     set store [dict get $site store]
     set templates [dict get $site templates]
     dict set site public_key [dict get $config stripe_publishable_key]
-    set paymentConfig [dict filter $config key stripe_publishable_key stripe_usage checkout_fields]
+    set paymentConfig [dict merge [service_settings $config ttrek-web-payments] \
+        [dict filter $config key stripe_publishable_key stripe_usage checkout_fields]]
     if {[dict get $config custom_fields] ne {} || [dict get $config checkout_fields] eq "custom"} {
         dict set paymentConfig custom_fields [dict get $config custom_fields]
     }
@@ -238,7 +293,11 @@ proc ::ttrek::web::host::open_site {app config initialize} {
             dict set templates [file tail $template] [::ttrek::web::core::read_text $template]
         }
         dict set site templates $templates
-        dict set site runtime [dict replace [app_runtime $app $templates] interp_limits $limits]
+        set runtime [dict replace [app_runtime $app $templates] interp_limits $limits]
+        if {[dict exists $config mount_settings]} {
+            dict append runtime source "\n" [list set ::app::mount_settings [dict get $config mount_settings]] "\n"
+        }
+        dict set site runtime $runtime
         dict for {action spec} [dict getdef $app assets {}] {
             lassign $spec filename mime
             dict set site assets $action [list $mime [::ttrek::web::core::read_text [file join $root $filename]]]
