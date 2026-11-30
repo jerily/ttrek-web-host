@@ -1,5 +1,5 @@
 package require tcltest
-package require ttrek-web-host 0.1.7
+package require ttrek-web-host 0.1.9
 namespace import ::tcltest::test
 
 # A second standalone application with a public route, no account or payment mounts.
@@ -116,6 +116,17 @@ password = fixture} override.ini $root]
     set options [::ttrek::web::host::database_options $app $config false]
     list [dict get $config port] $options
 } -result {8080 {db_dialect postgresql postgresql {-port 5433 -database cards -user reader -password fixture}}}
+
+test named-mount-config {overrides match explicit IDs and retain other JSON fields} -setup {
+    set manifest [::tcltest::makeFile {{"mounts":[
+        {"package":"ttrek-web-user","prefix":"/user","id":"accounts",
+         "settings":{"account_home":"/home","email_login_enabled":true}},
+        {"package":"ttrek-web-user","prefix":"/unconfigured"}
+    ]}} mount.json $root]
+} -body {
+    set config [::ttrek::web::host::composition $manifest {mount@accounts {account_home /after}}]
+    list [dict get $config mount_settings] [catch {::ttrek::web::host::composition $manifest {mount@user {account_home /wrong}}}]
+} -result {{accounts {account_home /after email_login_enabled 1}} 1}
 
 test safe-interp-config {site overrides are accepted without entries in the base INI} -setup {
     file mkdir [file join $root etc]
