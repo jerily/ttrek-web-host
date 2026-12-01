@@ -62,7 +62,7 @@ proc ::ttrek::web::host::configuration {app {file {}}} {
     dict set config groups [dict getdef $sections groups {}]
     set mode local
     if {[dict getdef $app payments_enabled false]} {
-        package require ttrek-web-payments 0.1.11
+        package require ttrek-web-payments 0.1.15
         set config [dict merge $config [::ttrek::web::payments::stripe_keys [dict get $config stripe_publishable_key] [dict get $config stripe_secret_key]]]
         set mode [dict get $config mode]
     }
@@ -73,7 +73,7 @@ proc ::ttrek::web::host::configuration {app {file {}}} {
     dict set config local $local
     dict set config data_directory [file normalize [dict get $config data_directory]]
     if {[dict getdef $app accounts_enabled false]} {
-        package require ttrek-web-user 2.0.1
+        package require ttrek-web-user 2.0.3
         ::ttrek::web::user::access_config [dict get $config groups] [dict getdef $app permissions {}]
     }
     return $config
@@ -110,7 +110,7 @@ proc ::ttrek::web::host::composition {manifest overrides} {
         lappend entries $entry
     }
     if {[dict size $overrides]} {error "Unknown mount section: [lindex [dict keys $overrides] 0]"}
-    return [dict create mount_entries $entries mount_settings $settings]
+    return [dict create mount_entries $entries mount_settings $settings layoutContexts [::ttrek::web::adapters::layout_contexts $document]]
 }
 
 # Native account and payment services each have one installation per site.
@@ -242,7 +242,13 @@ proc ::ttrek::web::host::open_accounts {siteVar config initialize bundle} {
         email_region [dict get $config email_region] email_enabled [expr {[dict get $config email_from] ne {}}]]
     set users [dict merge [dict filter $config key email_login_enabled login_after_email_verification] \
         $users [service_settings $config ttrek-web-user]]
-    dict set site auth [::ttrek::web::user::mount $router -store $store -config $users]
+    set options {}
+    set callback [layout_callback $site [dict get $app layout]]
+    if {$callback ne {}} {
+        dict set options -layout-context $callback
+        set users [dict merge $users [::ttrek::web::adapters::layout_templates $templates [dict get $app layout] [::ttrek::web::user::prepare_templates]]]
+    }
+    dict set site auth [::ttrek::web::user::mount $router -store $store -config $users {*}$options]
 }
 
 proc ::ttrek::web::host::open_payments {siteVar config} {
@@ -257,15 +263,45 @@ proc ::ttrek::web::host::open_payments {siteVar config} {
         dict set paymentConfig custom_fields [dict get $config custom_fields]
     }
     dict set paymentConfig master_template [dict get $templates [dict get $app layout]]
+    set callback [layout_callback $site [dict get $app layout]]
+    if {$callback ne {}} {
+        dict set paymentConfig layout_context $callback
+        set paymentConfig [dict merge $paymentConfig [::ttrek::web::adapters::layout_templates $templates [dict get $app layout] [::ttrek::web::payments::prepare_templates]]]
+    }
     dict set paymentConfig title [dict get $app title]
     dict set site payments [::ttrek::web::payments::prepare_mount -store $store -user [dict get $site auth] \
         -config $paymentConfig \
         -secret_config [dict create stripe_secret_key [dict get $config stripe_secret_key]]]
 }
 
+# A package's internal "page.html.jinja" is local to that mount. Only a
+# launcher explicitly selecting an app layout receives its context callback.
+proc ::ttrek::web::host::layout_callback {site master} {
+    if {![dict exists $site layouts]} {return {}}
+    [dict get $site layouts] callback $master
+}
+
+proc ::ttrek::web::host::layout_fragments {registry request context plan} {
+    $registry fragments $plan $request $context
+}
+
+proc ::ttrek::web::host::read_templates {directory {prefix {}}} {
+    set templates {}
+    foreach tail [glob -nocomplain -tails -directory $directory *] {
+        set path [file join $directory $tail]
+        set name $prefix$tail
+        if {[file type $path] eq "directory"} {
+            set templates [dict merge $templates [read_templates $path $name/]]
+        } elseif {[file isfile $path] && [file extension $tail] eq ".jinja"} {
+            dict set templates $name [::ttrek::web::core::read_text $path]
+        }
+    }
+    return $templates
+}
+
 # Open account, database and application services before installing routes.
 proc ::ttrek::web::host::open_site {app config initialize} {
-    package require ttrek-web-user 2.0.1
+    package require ttrek-web-user 2.0.3
     package require ttrek-web-widgets 0.1.3
     package require tpathexp 1.2
     package require topenapi 0.2.0
@@ -276,7 +312,7 @@ proc ::ttrek::web::host::open_site {app config initialize} {
     set accounts [dict getdef $app accounts_enabled false]
     set payments [dict getdef $app payments_enabled false]
     if {$payments && !$accounts} {error "The payments mount requires accounts."}
-    if {$payments} {package require ttrek-web-payments 0.1.11}
+    if {$payments} {package require ttrek-web-payments 0.1.15}
     set options [database_options $app $config $initialize]
     set dialect [dict get $options db_dialect]
     if {$accounts} {
@@ -316,14 +352,26 @@ proc ::ttrek::web::host::open_site {app config initialize} {
         install_guard site $app $config $initialize
         set router [::tpathexp::router]
         dict set site router $router
-        set templates {}
-        foreach template [glob -nocomplain -directory [file join $root templates] *.jinja] {
-            dict set templates [file tail $template] [::ttrek::web::core::read_text $template]
+        set templates [read_templates [file join $root templates]]
+        set providers [dict getdef $config layoutContexts {}]
+        if {[dict size $providers] && [dict exists $app widgets]} {
+            set templates [dict merge $templates [::ttrek::web::widgets::presentation_templates]]
         }
         dict set site templates $templates
         set runtime [dict replace [app_runtime $app $templates] interp_limits $limits]
         if {[dict exists $config mount_settings]} {
             dict append runtime source "\n" [list set ::app::mount_settings [dict get $config mount_settings]] "\n"
+        }
+        if {[dict size $providers]} {
+            dict set runtime pageProviders [::ttrek::web::adapters::layout_pages $providers $templates]
+            set child [app_interp $runtime]
+            try {
+                foreach provider [lsort -unique [dict values $providers]] {
+                    ::ttrek::web::adapters::check_handler $child $provider
+                }
+            } finally {interp delete $child}
+            dict set site layouts [::ttrek::web::adapters::LayoutContexts new [dict get $runtime pageProviders] \
+                [list ::ttrek::web::host::run_layout $runtime] 10]
         }
         dict set site runtime $runtime
         dict for {action spec} [dict getdef $app assets {}] {
@@ -355,6 +403,17 @@ proc ::ttrek::web::host::open_site {app config initialize} {
             dict set site elements [::ttrek::web::widgets::catalog [dict get $app widgets]]
         }
         if {[dict exists $app prepare_site]} {set site [{*}[dict get $app prepare_site] $site $initialize]}
+        if {[dict exists $site layouts]} {
+            set widget {}
+            set fragments {}
+            if {[dict exists $site widgets]} {
+                set widget [list ::ttrek::web::adapters::widget_command [dict get $site elements]]
+                set fragments [list ::ttrek::web::host::layout_fragments [dict get $site widgets]]
+            }
+            set currentUser {}
+            if {[dict exists $site auth]} {set currentUser [list ::ttrek::web::user::current_user [dict get $site auth]]}
+            [dict get $site layouts] bind $currentUser [dict getdef $site prefs {}] $widget $fragments
+        }
         routes $site $router
     } on error {message opts} {
         close_site $site
@@ -365,6 +424,7 @@ proc ::ttrek::web::host::open_site {app config initialize} {
 
 # Release application mounts and all host-owned resources.
 proc ::ttrek::web::host::close_site {site} {
+    if {[dict exists $site layouts]} {[dict get $site layouts] destroy}
     if {[dict exists $site app release_site]} {{*}[dict get $site app release_site] $site}
     if {[dict exists $site router]} {[dict get $site router] destroy}
     if {[dict exists $site widgets]} {[dict get $site widgets] destroy}

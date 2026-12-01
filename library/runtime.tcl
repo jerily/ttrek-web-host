@@ -91,9 +91,7 @@ oo::class create ::ttrek::web::host::Invocation {
     }
 }
 
-proc ::ttrek::web::host::run {runtime handler request params user {db {}} {write false} {bindings {}} {lock {}} {transactions request} {finish {}}} {
-    if {$transactions ni {request scoped}} {error "Unknown transaction mode: $transactions"}
-    if {$write && $db eq {}} {error "A write invocation needs a database"}
+proc ::ttrek::web::host::app_interp {runtime} {
     variable interp_defaults
     set limits [dict getdef $runtime interp_limits $interp_defaults]
     set child [interp create -safe]
@@ -103,6 +101,29 @@ proc ::ttrek::web::host::run {runtime handler request params user {db {}} {write
         interp limit $child command -value [dict get $limits safe_interp_command_limit]
         interp limit $child time -seconds [expr {[clock seconds] + [dict get $limits safe_interp_time_limit]}]
         interp eval $child [dict get $runtime source]
+        return $child
+    } on error {message opts} {
+        interp delete $child
+        return -options $opts $message
+    }
+}
+
+# Native pages have no app handler on the stack. Give their provider only
+# the request's presentation bindings and the same execution limits.
+proc ::ttrek::web::host::run_layout {runtime provider request params user bindings} {
+    set child [app_interp $runtime]
+    try {
+        ::ttrek::web::adapters::check_handler $child $provider
+        ::ttrek::web::adapters::install_aliases $child $bindings
+        ::ttrek::web::adapters::invoke_page $child {} {} $provider $request $params $user true
+    } finally {interp delete $child}
+}
+
+proc ::ttrek::web::host::run {runtime handler request params user {db {}} {write false} {bindings {}} {lock {}} {transactions request} {finish {}}} {
+    if {$transactions ni {request scoped}} {error "Unknown transaction mode: $transactions"}
+    if {$write && $db eq {}} {error "A write invocation needs a database"}
+    set child [app_interp $runtime]
+    try {
         ::ttrek::web::adapters::check_handler $child $handler
         if {$write && $db ne {}} {
             dict set bindings atomic [list ::ttrek::web::host::atomic $child $db $lock]
@@ -113,17 +134,18 @@ proc ::ttrek::web::host::run {runtime handler request params user {db {}} {write
         if {[dict exists $bindings -route-packages]} {dict set aliases -route-packages [dict get $bindings -route-packages]}
         foreach name [dict keys [dict remove $bindings -route-packages]] {dict set aliases $name [list $invocation call $name]}
         ::ttrek::web::adapters::bind_request $child [list $invocation call persist] $aliases $request $user
-        set command [list $handler $request $params $user]
+        set command [list ::ttrek::web::adapters::invoke_page $child [dict get $runtime templates] \
+            [dict getdef $runtime pageProviders {}] $handler $request $params $user]
         ::ttrek::web::adapters::with_request {
             if {$write && $transactions eq "request"} {
                 return [::tpersist::db_transaction $db {
                     if {$lock ne {}} {::tpersist::db_execute $db $lock}
-                    set result [interp eval $child $command]
+                    set result [{*}$command]
                     if {$finish ne {}} {set result [{*}$finish $result]}
                     set result
                 }]
             }
-            set result [interp eval $child $command]
+            set result [{*}$command]
             if {$finish ne {}} {return [{*}$finish $result]}
             return $result
         }

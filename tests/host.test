@@ -1,5 +1,5 @@
 package require tcltest
-package require -exact ttrek-web-host 0.1.10
+package require -exact ttrek-web-host 0.1.11
 namespace import ::tcltest::test
 
 # A second standalone application with a public route, no account or payment mounts.
