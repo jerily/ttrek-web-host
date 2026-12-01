@@ -13,8 +13,12 @@ proc ::ttrek::web::host::routes {site router} {
             $router add GET /$name [list ::ttrek::web::host::asset $asset] -strict true
         }
     }
-    foreach {method path action} [dict get $site app routes] {
-        $router add $method $path [list ::ttrek::web::host::dispatch $site $action] -strict true
+    foreach {methods path action} [dict get $site app routes] {
+        if {[dict exists $site prefs] && $path eq [dict get $site prefs -prefix] &&
+            ("ANY" in $methods || "POST" in $methods)} {
+            error "App route conflicts with the preferences endpoint: POST $path"
+        }
+        $router add $methods $path [list ::ttrek::web::host::dispatch $site $action] -strict true
     }
 }
 
@@ -301,13 +305,26 @@ proc ::ttrek::web::host::handle {site action request context params} {
     ::ttrek::web::adapters::bind_http commands $auth $request $context
     set input [dict create action $action path [dict get $request path] method $method csrf $csrf input [dict create body $form]]
     set transactions [expr {$action in [dict getdef $app scoped_transactions {}] ? "scoped" : "request"}]
-    set finish [list ::ttrek::web::host::finish $site $user $request $context $params $capabilities $csrf]
-    invoke $site [dict get $app handler] $input $params $user $write $commands $transactions $finish
+    set prefs {}
+    try {
+        if {[dict exists $site prefs]} {
+            set prefs [::ttrek::web::prefs::begin [dict get $site prefs] $request]
+            set mount [dict create ttrek-web-prefs [dict get $site prefs -prefix]]
+            ::ttrek::web::adapters::bind commands $mount $mount ttrek-web-prefs $prefs
+        }
+        set finish [list ::ttrek::web::host::finish $site $user $request $context $params $capabilities $csrf $prefs]
+        invoke $site [dict get $app handler] $input $params $user $write $commands $transactions $finish
+    } finally {
+        if {$prefs ne {}} {$prefs destroy}
+    }
 }
 
-proc ::ttrek::web::host::finish {site user request context params capabilities csrf result} {
+proc ::ttrek::web::host::finish {site user request context params capabilities csrf prefs result} {
     if {[lindex $result 0] eq "checkout-page" && "checkout_page" in $capabilities} {
-        return [checkout_page $site $user $request $params $result $csrf]
+        set response [checkout_page $site $user $request $params $result $csrf]
+    } else {
+        set response [response $result [dict getdef $site widgets {}] $request $context [dict get $site templates]]
     }
-    response $result [dict getdef $site widgets {}] $request $context [dict get $site templates]
+    if {$prefs ne {}} {return [$prefs finish $response]}
+    return $response
 }

@@ -123,6 +123,34 @@ proc ::ttrek::web::host::service_settings {config package} {
     return {}
 }
 
+# Read application preferences once when opening a site. A catalog mount can
+# supply its configured language tags as the choices for a locale preference.
+proc ::ttrek::web::host::open_prefs {siteVar config} {
+    upvar 1 $siteVar site
+    set mounts {}
+    foreach entry [dict getdef $config mount_entries {}] {
+        dict lappend mounts [dict get $entry package] [dict get $entry prefix]
+    }
+    if {![dict exists $mounts ttrek-web-prefs]} {return}
+    set prefixes [dict get $mounts ttrek-web-prefs]
+    if {[llength $prefixes] != 1} {error "A site may declare only one preferences mount."}
+    package require ttrek-web-prefs 0.1.0
+    set sources {}
+    if {[dict exists $mounts ttrek-web-i18n]} {
+        package require ttrek-web-i18n
+        set settings [service_settings $config ttrek-web-i18n]
+        set locales [lmap tag [split [dict getdef $settings i18n_locales {}] ,] {
+            ::ttrek::web::i18n::locale_tag [string trim $tag]
+        }]
+        dict set sources i18n_locales $locales
+    }
+    set path [file join [dict get $site app root] etc prefs.json]
+    set definitions [::ttrek::web::prefs::definitions [::ttrek::web::core::read_text $path] \
+        [service_settings $config ttrek-web-prefs] $sources]
+    dict set site prefs [::ttrek::web::prefs::mount [dict get $site router] \
+        -prefix [lindex $prefixes 0] -origin [dict get $config origin] -definitions $definitions]
+}
+
 proc ::ttrek::web::host::database_fields {dialect} {
     switch -- $dialect {
         sqlite {return {path timeout}}
@@ -304,6 +332,7 @@ proc ::ttrek::web::host::open_site {app config initialize} {
         }
         if {$accounts} {open_accounts site $config $initialize $bundle}
         if {$payments} {open_payments site $config}
+        open_prefs site $config
         if {[dict exists $app operations]} {
             set operations [::ttrek::web::core::read_operations [file join $root [dict get $app operations]] {}]
             dict for {action operation} $operations {
