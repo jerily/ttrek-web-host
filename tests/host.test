@@ -1,5 +1,5 @@
 package require tcltest
-package require -exact ttrek-web-host 0.1.11
+package require -exact ttrek-web-host 0.1.12
 namespace import ::tcltest::test
 
 # A second standalone application with a public route, no account or payment mounts.
@@ -154,6 +154,31 @@ test fulltext-columns {search fields and ordinary columns have distinct validati
 test isolation {request state and write capabilities are invocation-local} -body {
     list [exercise isolation true] [exercise isolation]
 } -result {{0 {} {} atomic} {0 {} {} {}}}
+
+test layout-persist {a POST layout sees the edit and native layouts read the same declared table} -body {
+    set layoutRuntime $runtime
+    dict set layoutRuntime templates page.jinja {{{ layout.title }}}
+    dict set layoutRuntime pageProviders page.jinja ::app::layout
+    dict append layoutRuntime source {
+        proc ::app::edit {request params user} {
+            persist db_execute [persist db_values [persist db_insert cards] {title renamed}]
+            render page.jinja {}
+        }
+        proc ::app::layout {request params user} {
+            if {![catch {persist db_execute [persist db_delete cards]}]} {error "Writable layout"}
+            if {![catch {persist db_increment cards {} id}]} {error "Writable counter"}
+            if {![catch {persist db_execute [persist db_select other_app]}]} {error "Undeclared table"}
+            set q [persist db_where [persist db_select cards] -expr {title='renamed'}]
+            persist db_foreach_row row $q {set title [dict get $row title]}
+            dict create fields [dict create title [list S $title]]
+        }
+    }
+    set page [::ttrek::web::host::run $layoutRuntime ::app::edit {method POST} {} {} $db true]
+    set layout [::ttrek::web::host::run_layout $layoutRuntime $db ::app::layout {method GET} {} {} {}]
+    list [lindex $page 2] [dict get $layout fields title]
+} -cleanup {
+    ::tpersist::db_execute $db [::tpersist::db_where [::tpersist::db_delete cards] -expr {title='renamed'}]
+} -result {renamed {S renamed}}
 
 test schema-access {only declared tables are visible and reads cannot mutate them} -body {
     list [exercise catalog] [catch {exercise disallowed} msg opts] [dict get $opts -errorcode] \

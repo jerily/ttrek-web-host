@@ -371,7 +371,7 @@ proc ::ttrek::web::host::open_site {app config initialize} {
                 }
             } finally {interp delete $child}
             dict set site layouts [::ttrek::web::adapters::LayoutContexts new [dict get $runtime pageProviders] \
-                [list ::ttrek::web::host::run_layout $runtime] 10]
+                [list ::ttrek::web::host::run_layout $runtime $db] 10]
         }
         dict set site runtime $runtime
         dict for {action spec} [dict getdef $app assets {}] {

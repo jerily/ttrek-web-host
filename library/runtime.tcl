@@ -110,13 +110,19 @@ proc ::ttrek::web::host::app_interp {runtime} {
 
 # Native pages have no app handler on the stack. Give their provider only
 # the request's presentation bindings and the same execution limits.
-proc ::ttrek::web::host::run_layout {runtime provider request params user bindings} {
+proc ::ttrek::web::host::run_layout {runtime db provider request params user bindings} {
     set child [app_interp $runtime]
     try {
         ::ttrek::web::adapters::check_handler $child $provider
+        set broker [list ::ttrek::web::host::persist $db [dict get $runtime tables]]
+        set invocation [Invocation new {} $broker false request]
+        ::ttrek::web::adapters::bind_persist $child [list $invocation call persist]
         ::ttrek::web::adapters::install_aliases $child $bindings
         ::ttrek::web::adapters::invoke_page $child {} {} $provider $request $params $user true
-    } finally {interp delete $child}
+    } finally {
+        interp delete $child
+        if {[info exists invocation]} {$invocation destroy}
+    }
 }
 
 proc ::ttrek::web::host::run {runtime handler request params user {db {}} {write false} {bindings {}} {lock {}} {transactions request} {finish {}}} {
