@@ -176,7 +176,7 @@ proc ::ttrek::web::host::bindings {site user grants capabilities id write {reque
     return $commands
 }
 
-proc ::ttrek::web::host::checkout_page {site user request params result csrf} {
+proc ::ttrek::web::host::checkout_page {site user request params result csrf {context {}}} {
     if {[llength $result] != 6} {fail 400 "Invalid checkout page."}
     lassign $result type checkout title backLabel total defaults
     set id [dict get $params id]
@@ -198,6 +198,9 @@ proc ::ttrek::web::host::checkout_page {site user request params result csrf} {
         allowed_payment_methods [list S [dict get $flow allowed_payment_methods]] link_wallet [list S [dict get $flow link_wallet]] \
         interval {S {}} credits {S 0} count {S 1} csrf [list S $csrf] total [list S $total] \
         controls [::ttrek::web::payments::controls [dict get $flow fields] $defaults]]
+    if {[layout_callback $site [dict get $site app layout]] ne {}} {
+        return [$service page checkout $fields $uid $request $context]
+    }
     $service page checkout $fields $uid
 }
 
@@ -321,7 +324,7 @@ proc ::ttrek::web::host::handle {site action request context params} {
 
 proc ::ttrek::web::host::finish {site user request context params capabilities csrf prefs result} {
     if {[lindex $result 0] eq "checkout-page" && "checkout_page" in $capabilities} {
-        set response [checkout_page $site $user $request $params $result $csrf]
+        set response [checkout_page $site $user $request $params $result $csrf $context]
     } else {
         set response [response $result [dict getdef $site widgets {}] $request $context [dict get $site templates]]
     }
