@@ -1,5 +1,5 @@
 package require tcltest
-package require ttrek-web-host 0.1.9
+package require -exact ttrek-web-host 0.1.10
 namespace import ::tcltest::test
 
 # A second standalone application with a public route, no account or payment mounts.
@@ -10,6 +10,14 @@ file mkdir [file join $root library]
         set q [persist db_select cards -columns title]
         set rows [dict get [persist db_execute $q] rows]
         respond 200 [list [dict get $request action] [llength $rows] [info commands open] [info commands accounts]]
+    }
+    proc ::app::theme {request params user} {
+        respond 200 [list [prefs get theme] [prefs exists theme] [dict exists $request headers]]
+    }
+    proc ::app::remember {request params user} {
+        prefs set theme dark
+        prefs apply
+        respond [dict get $params status] complete
     }
     proc ::app::exercise {request params user} {
         switch -- $request {
@@ -59,6 +67,71 @@ test public-app {ordinary router dispatch executes a safe handler with a 100-row
     set response [[dict get $site router] dispatch {method GET path /} {}]
     list [dict get $response statusCode] [dict get $response body]
 } -result {200 {home 100 {} {}}}
+
+test preference-route {a signed-out visitor chooses a theme and reads it on the next request} -setup {
+    file mkdir [file join $root etc]
+    ::tcltest::makeFile {{"theme":{"choices":["light","dark","system"],"default":"system"}}} etc/prefs.json $root
+    set manifest [::tcltest::makeFile {{"mounts":[{"package":"ttrek-web-prefs","id":"choices",
+        "prefix":"/settings/preferences","settings":{"prefs_max_age_days":30}}]}} prefs-app.json $root]
+    set config [dict merge [dict create data_directory [file join $root data] origin http://localhost] \
+        [::ttrek::web::host::composition $manifest {}]]
+    set preferenceSite [::ttrek::web::host::open_site [dict replace $app handler ::app::theme routes {GET / home POST / home}] $config false]
+    set router [dict get $preferenceSite router]
+    set post [dict create method POST path /settings/preferences headers {content-type application/x-www-form-urlencoded origin http://localhost} \
+        body {key=theme&value=dark&return_to=%2F}]
+} -body {
+    set initial [$router dispatch {method GET path /} {}]
+    set saved [$router dispatch $post {}]
+    set cookies [dict get $saved multiValueHeaders Set-Cookie]
+    set cookie [lindex [split [lindex $cookies 0] {;}] 0]
+    set after [$router dispatch [dict create method GET path / headers [dict create cookie "$cookie; unrelated=private"]] {}]
+    dict set post headers origin https://another.example
+    set rejected [$router dispatch $post {}]
+    dict set post headers origin http://localhost
+    dict set post path /
+    set ordinary [$router dispatch $post {}]
+    list [dict get $initial body] [dict get $saved statusCode] [dict get $saved headers location] \
+        [string match {*Max-Age=2592000*} [lindex $cookies 0]] [dict get $after body] \
+        [dict get $rejected statusCode] [dict get $ordinary statusCode]
+} -cleanup {
+    ::ttrek::web::host::close_site $preferenceSite
+} -result {{system 0 0} 303 / 1 {dark 1 0} 403 403}
+
+test preference-route-conflict {exact app POST routes cannot shadow or be shadowed by the preferences mount} -body {
+    set results {}
+    foreach methods {POST ANY {PUT POST} GET} {
+        set appRoutes [list $methods /prefs app_action ANY {/:path(.*)} fallback]
+        set router [::tpathexp::router]
+        try {
+            set collision [catch {::ttrek::web::host::routes [dict create prefs {-prefix /prefs} app [dict create routes $appRoutes]] $router} message]
+            lappend results [expr {$collision && $message eq "App route conflicts with the preferences endpoint: POST /prefs"}]
+            if {$methods eq "GET"} {lappend results [dict get [$router match POST /other] expression]}
+        } finally {$router destroy}
+    }
+    return $results
+} -result {1 1 1 0 /:path(.*)}
+
+test preference-handler {safe writes are finalized only for a successful validated handler result} -setup {
+    package require ttrek-web-prefs
+    set choices [::ttrek::web::prefs::definitions {{"theme":{"choices":["dark","light"]}}}]
+    set config [dict create -prefix /prefs -origin https://site.example -embedded false -definitions $choices]
+    set request {method POST path /settings headers {origin https://site.example}}
+} -body {
+    set cookies {}
+    foreach status {200 422} {
+        set state [::ttrek::web::prefs::begin $config $request]
+        try {
+            set mount {ttrek-web-prefs /prefs}
+            set commands {}
+            ::ttrek::web::adapters::bind commands $mount $mount ttrek-web-prefs $state
+            set finish [list ::ttrek::web::host::finish $site {id member} $request {} {} {} {} $state]
+            set response [::ttrek::web::host::invoke $site ::app::remember {} [dict create status $status] \
+                {id member} true $commands request $finish]
+            lappend cookies [dict exists $response multiValueHeaders Set-Cookie]
+        } finally {$state destroy}
+    }
+    return $cookies
+} -result {1 0}
 
 test fulltext-search {a safe handler filters and ranks declared virtual fields} -setup {
     ::tpersist::db_execute $db [::tpersist::db_values [::tpersist::db_insert cards] {title linen}]
