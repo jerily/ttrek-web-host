@@ -243,16 +243,11 @@ proc ::ttrek::web::host::run_job {site} {
 proc ::ttrek::web::host::dispatch {site action request context params} {
     try {
         handle $site $action $request $context $params
-    } trap {WEB CORE} {message opts} - trap {WEB USER} {message opts} {
-        ::ttrek::web::core::response [lindex [dict get $opts -errorcode] 2] $message text/plain
-    } trap {WEB FILES} {message opts} {
-        ::ttrek::web::core::response [lindex [dict get $opts -errorcode] 2] $message text/plain
-    } trap {WEB PAYMENTS} {message opts} {
-        ::ttrek::web::core::response [lindex [dict get $opts -errorcode] 2] $message text/plain
-    } trap {TTREK DATA} {message opts} {
-        ::ttrek::web::core::response [lindex [dict get $opts -errorcode] 2] $message text/plain
-    } trap TOPENAPI {} {::ttrek::web::core::response 400 "Invalid request." text/plain} \
-      trap STRIPE {} {::ttrek::web::core::response 502 "Stripe is unavailable. Your order can be retried." text/plain} \
+    } trap {WEB CORE} {} - trap {WEB USER} {} - trap {WEB FILES} {} - trap {WEB PAYMENTS} {} - trap {TTREK DATA} {message opts} {
+        set status [lindex [dict get $opts -errorcode] 2]
+        ::ttrek::web::core::response $status [::ttrek::web::i18n::error_text ttrek-web-host $context $message $opts] text/plain
+    } trap TOPENAPI {} {::ttrek::web::core::response 400 [::ttrek::web::i18n::display_message ttrek-web-host $context {Invalid request.}] text/plain} \
+      trap STRIPE {} {::ttrek::web::core::response 502 [::ttrek::web::i18n::display_message ttrek-web-host $context {Stripe is unavailable. Your order can be retried.}] text/plain} \
       on error {message opts} {
         lassign [dict get $opts -errorcode] domain status
         if {$domain ne [dict getdef $site app error_domain {}] || $status ni {400 401 403 404 409 422}} {return -options $opts $message}

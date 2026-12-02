@@ -5,6 +5,7 @@ pkgdir = $(DESTDIR)$(PREFIX)/lib/ttrek-web-host0.1.17
 .PHONY: install test
 install:
 	install -d "$(pkgdir)/library"
+	cp -R i18n "$(pkgdir)/"
 	install -m 644 pkgIndex.tcl README.md "$(pkgdir)/"
 	install -m 644 library/*.tcl "$(pkgdir)/library/"
 

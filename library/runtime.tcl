@@ -182,7 +182,7 @@ proc ::ttrek::web::host::handler_response {templates maxWidgets fragments render
         if {$fragments eq {} || $render eq {}} {error "Widget rendering is unavailable"}
         if {![dict exists $templates $name]} {error "Unknown app template: $name"}
         if {[dict size [dict get $plan instances]] > $maxWidgets} {error "Page exceeded its widget instance limit"}
-        set fields [dict merge {widget_labels {M {}}} $fields [{*}$fragments $plan]]
+        set fields [dict merge {widget_label_keys {M {}}} $fields [{*}$fragments $plan]]
         set templates [dict merge $templates [::ttrek::web::widgets::presentation_templates]]
         set result [{*}$render $templates $name $fields]
         if {$count == 5} {lset result 0 $status}

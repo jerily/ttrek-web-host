@@ -254,14 +254,14 @@ proc ::ttrek::web::host::open_accounts {siteVar config initialize bundle} {
 # Mount application-owned copy and merge overrides for package-owned pages.
 proc ::ttrek::web::host::open_catalog {siteVar initialize packages} {
     upvar 1 $siteVar site
-    package require ttrek-web-i18n 0.1.4
+    package require ttrek-web-i18n 0.1.5
     set app [dict get $site app]
     set db [dict get $site db]
     set auth [dict get $site auth]
     set store [::ttrek::web::i18n::create -connection $db -domain [dict get $app package] -title [dict get $app title]]
     if {$initialize} {
         ::ttrek::web::i18n::initdb $db
-        ::ttrek::web::i18n::sync $store [file join [dict get $app root] i18n] $packages
+        ::ttrek::web::i18n::sync $store [file join [dict get $app root] i18n] [concat $packages {ttrek-web-i18n ttrek-web-core ttrek-web-host ttrek-web-adapters ttrek-web-widgets}]
     }
     set config [dict get $site config]
     set settings [dict merge {i18n_locales en} [service_settings $config ttrek-web-i18n]]
@@ -300,7 +300,7 @@ proc ::ttrek::web::host::open_payments {siteVar config} {
         -secret_config [dict create stripe_secret_key [dict get $config stripe_secret_key]]]
 }
 
-# A package's internal "page.html.jinja" is local to that mount. Only a
+# A package's internal "layout-page.html.jinja" is local to that mount. Only a
 # launcher explicitly selecting an app layout receives its context callback.
 proc ::ttrek::web::host::layout_callback {site master} {
     if {![dict exists $site layouts]} {return {}}
@@ -329,7 +329,7 @@ proc ::ttrek::web::host::read_templates {directory {prefix {}}} {
 proc ::ttrek::web::host::open_site {app config initialize} {
     variable widgetLimit
     package require ttrek-web-user 2.0.4
-    package require ttrek-web-widgets 0.1.3
+    package require ttrek-web-widgets 0.1.5
     package require tpathexp 1.2
     package require topenapi 0.2.0
     variable interp_defaults
@@ -480,14 +480,14 @@ proc ::ttrek::web::host::respond {context request} {
     variable site
     set origin [dict get $site config origin]
     if {![string equal -nocase [::ttrek::web::core::header $request host] [lindex [split $origin /] 2]]} {
-        set result [::ttrek::web::core::response 403 "Use the configured origin." text/plain]
+        set result [::ttrek::web::core::response 403 [::ttrek::web::i18n::display_message ttrek-web-host {} {Use the configured origin.}] text/plain]
     } else {
         dict set request method [dict get $request httpMethod]
         try {
             set result [dispatch_request $site $request $context]
         } on error {message options} {
             puts stderr "web host: request failed\n[dict get $options -errorinfo]"
-            set result [::ttrek::web::core::response 500 "Internal server error." text/plain]
+            set result [::ttrek::web::core::response 500 [::ttrek::web::i18n::display_message ttrek-web-host {} {Internal server error.}] text/plain]
         }
     }
     # A native mount can take ownership of the connection with open_stream.
