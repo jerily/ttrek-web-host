@@ -251,6 +251,32 @@ proc ::ttrek::web::host::open_accounts {siteVar config initialize bundle} {
     dict set site auth [::ttrek::web::user::mount $router -store $store -config $users {*}$options]
 }
 
+# Mount application-owned copy and merge overrides for package-owned pages.
+proc ::ttrek::web::host::open_catalog {siteVar initialize packages} {
+    upvar 1 $siteVar site
+    package require ttrek-web-i18n 0.1.4
+    set app [dict get $site app]
+    set db [dict get $site db]
+    set auth [dict get $site auth]
+    set store [::ttrek::web::i18n::create -connection $db -domain [dict get $app package] -title [dict get $app title]]
+    if {$initialize} {
+        ::ttrek::web::i18n::initdb $db
+        ::ttrek::web::i18n::sync $store [file join [dict get $app root] i18n] $packages
+    }
+    set config [dict get $site config]
+    set settings [dict merge {i18n_locales en} [service_settings $config ttrek-web-i18n]]
+    set prefix /i18n
+    foreach entry [dict getdef $config mount_entries {}] {
+        if {[dict get $entry package] eq "ttrek-web-i18n"} {set prefix [dict get $entry prefix]}
+    }
+    set mount [::ttrek::web::i18n::mount [dict get $site router] -prefix $prefix -store $store \
+        -widget-templates [dict get $site templates] -config $settings \
+        -authorize [list ::ttrek::web::user::authorize_permission $auth i18n.edit] -csrf [list ::ttrek::web::user::csrf $auth]]
+    dict set site catalog_mount $mount
+    [dict get $site widgets] register ttrek-web-i18n $mount
+    dict set site elements [dict merge [dict get $site elements] [::ttrek::web::widgets::catalog {ttrek-web-i18n}]]
+}
+
 proc ::ttrek::web::host::open_payments {siteVar config} {
     upvar 1 $siteVar site
     set app [dict get $site app]
@@ -301,6 +327,7 @@ proc ::ttrek::web::host::read_templates {directory {prefix {}}} {
 
 # Open account, database and application services before installing routes.
 proc ::ttrek::web::host::open_site {app config initialize} {
+    variable widgetLimit
     package require ttrek-web-user 2.0.4
     package require ttrek-web-widgets 0.1.3
     package require tpathexp 1.2
@@ -371,7 +398,7 @@ proc ::ttrek::web::host::open_site {app config initialize} {
                 }
             } finally {interp delete $child}
             dict set site layouts [::ttrek::web::adapters::LayoutContexts new [dict get $runtime pageProviders] \
-                [list ::ttrek::web::host::run_layout $runtime $db] 10]
+                [list ::ttrek::web::host::run_layout $runtime $db] $widgetLimit]
         }
         dict set site runtime $runtime
         dict for {action spec} [dict getdef $app assets {}] {
@@ -441,6 +468,14 @@ proc ::ttrek::web::host::close_site {site} {
 
 proc ::ttrek::web::host::worker {open config} {variable site [{*}$open $config false]}
 
+proc ::ttrek::web::host::dispatch_request {site request context} {
+    set router [dict get $site router]
+    if {[dict exists $site catalog_mount]} {
+        set context [dict merge $context [::ttrek::web::i18n::request_context [dict get $site catalog_mount] $request [dict getdef $site prefs {}]]]
+    }
+    return [::ttrek::web::user::with_request [dict get $request method] [list $router dispatch $request $context]]
+}
+
 proc ::ttrek::web::host::respond {context request} {
     variable site
     set origin [dict get $site config origin]
@@ -449,8 +484,7 @@ proc ::ttrek::web::host::respond {context request} {
     } else {
         dict set request method [dict get $request httpMethod]
         try {
-            set router [dict get $site router]
-            set result [::ttrek::web::user::with_request [dict get $request method] [list $router dispatch $request $context]]
+            set result [dispatch_request $site $request $context]
         } on error {message options} {
             puts stderr "web host: request failed\n[dict get $options -errorinfo]"
             set result [::ttrek::web::core::response 500 "Internal server error." text/plain]

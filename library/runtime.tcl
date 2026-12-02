@@ -1,3 +1,5 @@
+namespace eval ::ttrek::web::host {variable widgetLimit 100}
+
 namespace eval ::ttrek::web::host {
     variable interp_defaults {
         safe_interp_command_limit 500000
@@ -164,7 +166,8 @@ proc ::ttrek::web::host::run {runtime handler request params user {db {}} {write
 proc ::ttrek::web::host::response {result {widgets {}} {request {}} {context {}} {templates {}}} {
     set fragments {}
     if {$widgets ne {}} {set fragments [list ::ttrek::web::host::layout_fragments $widgets $request $context]}
-    set validated [handler_response $templates 10 $fragments ::ttrek::web::adapters::render $result]
+    variable widgetLimit
+    set validated [handler_response $templates $widgetLimit $fragments ::ttrek::web::adapters::render $result]
     set http [::ttrek::web::core::response [dict get $validated statusCode] [dict get $validated body]]
     dict set http headers [dict merge [dict get $http headers] [dict get $validated headers]]
     return $http
@@ -174,14 +177,15 @@ proc ::ttrek::web::host::response {result {widgets {}} {request {}} {context {}}
 # same final result as an ordinary handler. HTTP policy belongs to the caller.
 proc ::ttrek::web::host::handler_response {templates maxWidgets fragments render result} {
     if {[catch {llength $result} count]} {error "Invalid handler result list"}
-    if {$count == 4 && [lindex $result 0] eq "widget-page"} {
-        lassign $result tag name fields plan
+    if {$count in {4 5} && [lindex $result 0] eq "widget-page"} {
+        lassign $result tag name fields plan status
         if {$fragments eq {} || $render eq {}} {error "Widget rendering is unavailable"}
         if {![dict exists $templates $name]} {error "Unknown app template: $name"}
         if {[dict size [dict get $plan instances]] > $maxWidgets} {error "Page exceeded its widget instance limit"}
         set fields [dict merge {widget_labels {M {}}} $fields [{*}$fragments $plan]]
         set templates [dict merge $templates [::ttrek::web::widgets::presentation_templates]]
         set result [{*}$render $templates $name $fields]
+        if {$count == 5} {lset result 0 $status}
         set count [llength $result]
     }
     if {$count == 2} {
