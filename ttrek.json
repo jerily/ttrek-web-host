@@ -10,13 +10,13 @@
     "ttrek-web-core": "^0.2.10",
     "ttrek-web-prefs": "^0.1.0",
     "ttrek-web-user": "^2.0.3",
-    "ttrek-web-widgets": "^0.1.3",
-    "tpersist": "^0.1.13",
+    "ttrek-web-widgets": "^0.1.4",
+    "tpersist": "^0.1.14",
     "tjson": "^1.0.30",
     "tconfig": "^1.0.2",
     "topenapi": "^0.2.0",
     "tpathexp": "^1.2.0",
-    "twebserver": "^1.47.60",
+    "twebserver": "^1.47.62",
     "tink-tcl": "20240704.0.3"
   },
   "build": {"default": [
