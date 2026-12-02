@@ -1,5 +1,5 @@
 package require tcltest
-package require -exact ttrek-web-host 0.1.12
+package require -exact ttrek-web-host 0.1.13
 namespace import ::tcltest::test
 
 # A second standalone application with a public route, no account or payment mounts.
@@ -67,6 +67,36 @@ test public-app {ordinary router dispatch executes a safe handler with a 100-row
     set response [[dict get $site router] dispatch {method GET path /} {}]
     list [dict get $response statusCode] [dict get $response body]
 } -result {200 {home 100 {} {}}}
+
+test standalone-route-interpreter {each router dispatch uses a fresh Tcl safe interpreter} -setup {
+    set children {}
+    set observe [list apply {{command code child operation} {
+        if {$code == 0} {
+            lappend ::children [list [interp issafe $child] [interp eval $child {info exists ::visited}]]
+            interp eval $child {set ::visited true}
+        }
+    }}]
+    trace add execution ::ttrek::web::host::app_interp leave $observe
+} -body {
+    set router [dict get $site router]
+    $router dispatch {method GET path /} {}
+    $router dispatch {method GET path /} {}
+    set children
+} -cleanup {
+    trace remove execution ::ttrek::web::host::app_interp leave $observe
+} -result {{1 0} {1 0}}
+
+test persist-callbacks {only validated logical operations reach the supplied executor} -body {
+    set tables [dict get $runtime tables]
+    set callbacks [dict create db_execute list db_increment list db_dialect {string cat fixture}]
+    set broker [list ::ttrek::web::host::persist_with $tables]
+    set query [::tpersist::db_select cards -columns title]
+    lassign [{*}$broker false $callbacks db_execute $query -params {}] resolved option params
+    list [dict get $resolved columns] [dict get $resolved limit] $option $params \
+        [{*}$broker false $callbacks db_dialect] \
+        [catch {{*}$broker false $callbacks db_increment cards {} id} message opts] [dict get $opts -errorcode] \
+        [catch {{*}$broker true $callbacks db_execute [::tpersist::db_select other_app]} message opts] [dict get $opts -errorcode]
+} -result {{{node col name title table cards}} 100 -params {} fixture 1 {TTREK DATA 403} 1 {TTREK DATA 400}}
 
 test preference-route {a signed-out visitor chooses a theme and reads it on the next request} -setup {
     file mkdir [file join $root etc]

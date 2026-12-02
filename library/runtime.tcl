@@ -162,28 +162,47 @@ proc ::ttrek::web::host::run {runtime handler request params user {db {}} {write
 }
 
 proc ::ttrek::web::host::response {result {widgets {}} {request {}} {context {}} {templates {}}} {
-    if {[llength $result] == 4 && [lindex $result 0] eq "widget-page"} {
-        lassign $result type name fields plan
-        if {$widgets eq {} || ![dict exists $templates $name]} {error "Unavailable widget page"}
-        if {[dict size [dict get $plan instances]] > 10} {error "Too many widgets on one page"}
-        set fragments [$widgets fragments $plan $request $context]
-        set fields [dict merge {widget_labels {M {}}} $fields $fragments]
+    set fragments {}
+    if {$widgets ne {}} {set fragments [list ::ttrek::web::host::layout_fragments $widgets $request $context]}
+    set validated [handler_response $templates 10 $fragments ::ttrek::web::adapters::render $result]
+    set http [::ttrek::web::core::response [dict get $validated statusCode] [dict get $validated body]]
+    dict set http headers [dict merge [dict get $http headers] [dict get $validated headers]]
+    return $http
+}
+
+# Resolve a terminal widget plan through trusted callbacks, then validate the
+# same final result as an ordinary handler. HTTP policy belongs to the caller.
+proc ::ttrek::web::host::handler_response {templates maxWidgets fragments render result} {
+    if {[catch {llength $result} count]} {error "Invalid handler result list"}
+    if {$count == 4 && [lindex $result 0] eq "widget-page"} {
+        lassign $result tag name fields plan
+        if {$fragments eq {} || $render eq {}} {error "Widget rendering is unavailable"}
+        if {![dict exists $templates $name]} {error "Unknown app template: $name"}
+        if {[dict size [dict get $plan instances]] > $maxWidgets} {error "Page exceeded its widget instance limit"}
+        set fields [dict merge {widget_labels {M {}}} $fields [{*}$fragments $plan]]
         set templates [dict merge $templates [::ttrek::web::widgets::presentation_templates]]
-        set result [::ttrek::web::adapters::render $templates $name $fields]
+        set result [{*}$render $templates $name $fields]
+        set count [llength $result]
     }
-    if {[llength $result] == 2} {
-        lassign $result status path
-        if {$status ni {302 303} || ![local_path $path]} {error "Invalid redirect"}
-        set response [::ttrek::web::core::response $status {}]
-        dict set response headers location $path
-        return $response
+    if {$count == 2} {
+        lassign $result status location
+        if {$status ni {302 303}} {error "Redirect status must be 302 or 303"}
+        if {![local_path $location]} {error "Expected a local redirect path starting with a single slash"}
+        return [dict create statusCode $status headers [dict create location $location] body {}]
     }
+    if {$count != 3} {error "Return the result of respond, respond_json, redirect or render"}
     lassign $result status type body
-    if {[llength $result] != 3 || $status ni {200 201 204 400 401 403 404 409 422} ||
-        $type ni {text/plain text/html application/json} || ($status == 204 && $body ne {}) ||
-        [string length [encoding convertto utf-8 $body]] > 1048576} {error "Invalid handler response"}
-    if {$type eq "application/json" && $status != 204} {::tjson::json_to_typed -maxbytes 1048576 -maxdepth 32 $body}
-    return [::ttrek::web::core::response $status $body "$type; charset=utf-8"]
+    if {$status ni {200 201 204 400 401 403 404 409 422}} {
+        error "Response status must be 200, 201, 204, 400, 401, 403, 404, 409 or 422"
+    }
+    if {$type ni {text/plain text/html application/json}} {error "Expected text/plain, text/html or application/json"}
+    if {[string length [encoding convertto utf-8 $body]] > 1048576} {error "Response body exceeds 1 MiB"}
+    if {$status == 204 && $body ne {}} {error "A 204 response must have an empty body"}
+    if {$type eq "application/json" && $status != 204 &&
+        [catch {::tjson::json_to_typed -maxbytes 1048576 -maxdepth 32 $body}]} {
+        error "Expected a valid JSON response body. Use respond_json for structured data."
+    }
+    return [dict create statusCode $status headers [dict create content-type "$type; charset=utf-8"] body $body]
 }
 
 proc ::ttrek::web::host::local_path {path} {

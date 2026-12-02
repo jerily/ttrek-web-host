@@ -87,6 +87,29 @@ proc ::ttrek::web::host::payment_call {service uid allowed checkout operation ar
     $service $operation $uid {*}$args
 }
 
+# Bind services prepared by a trusted caller for this invocation.
+proc ::ttrek::web::host::member_bindings {mounts uid write {request {}} {context {}}} {
+    set commands {}
+    set prefixes {}
+    set services {}
+    set catalog {}
+    dict for {instance mount} $mounts {
+        dict set catalog [lindex [split $instance @] 0] true
+        dict set prefixes $instance [dict get $mount prefix]
+        if {[dict exists $mount request_service]} {
+            if {$request eq {}} {continue}
+            set service [list {*}[dict get $mount request_service] $request $context [expr {$write && $uid ne {}}]]
+        } elseif {$write && $uid ne {} && [dict exists $mount write_service]} {
+            set service [dict get $mount write_service]
+        } elseif {[dict exists $mount service]} {
+            set service [dict get $mount service]
+        } else {continue}
+        dict set services $instance $service
+    }
+    ::ttrek::web::adapters::bind_instances commands $catalog $prefixes $services $uid
+    return $commands
+}
+
 # Trusted code fixes the buyer and checkout before exposing any provider operations.
 proc ::ttrek::web::host::bindings {site user grants capabilities id write {request {}} {context {}}} {
     set uid [dict getdef $user id {}]
@@ -143,22 +166,7 @@ proc ::ttrek::web::host::bindings {site user grants capabilities id write {reque
         dict set commands widget [list ::ttrek::web::adapters::widget_command [dict get $site elements]]
     }
     if {[dict exists $site member_mounts]} {
-        set prefixes {}
-        set services {}
-        set catalog {}
-        dict for {instance mount} [dict get $site member_mounts] {
-            dict set catalog [lindex [split $instance @] 0] true
-            dict set prefixes $instance [dict get $mount prefix]
-            if {[dict exists $mount request_service]} {
-                if {$request eq {}} {continue}
-                set service [list {*}[dict get $mount request_service] $request $context [expr {$write && $uid ne {}}]]
-            } else {
-                set service [dict get $mount service]
-                if {$write && $uid ne {} && [dict exists $mount write_service]} {set service [dict get $mount write_service]}
-            }
-            dict set services $instance $service
-        }
-        ::ttrek::web::adapters::bind_instances commands $catalog $prefixes $services $uid
+        set commands [dict merge $commands [member_bindings [dict get $site member_mounts] $uid $write $request $context]]
     }
     if {$write && $uid ne {} && [dict exists $site patch_tasks]} {
         set allowed {}
@@ -204,7 +212,12 @@ proc ::ttrek::web::host::checkout_page {site user request params result csrf {co
     $service page checkout $fields $uid
 }
 
-proc ::ttrek::web::host::invoke {site handler input params user write commands {transactions request} {finish {}}} {
+# An embedding caller may supply a trusted executor for this call. Standalone
+# routes and jobs always use run, which creates a fresh safe interpreter.
+proc ::ttrek::web::host::invoke {site handler input params user write commands {transactions request} {finish {}} {executor {}}} {
+    if {$executor ne {}} {
+        return [{*}$executor $site $handler $input $params $user $write $commands $transactions $finish]
+    }
     run [dict get $site runtime] $handler $input $params $user [dict get $site db] $write $commands [dict getdef $site lock {}] $transactions $finish
 }
 

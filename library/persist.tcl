@@ -86,9 +86,9 @@ proc ::ttrek::web::host::projections {nodes bindings} {
     return $result
 }
 
-proc ::ttrek::web::host::columns {table names} {
+proc ::ttrek::web::host::columns {table names {message "Unknown app column"}} {
     foreach name $names {
-        if {![dict exists $table $name]} {fail 400 "Unknown app column: $name"}
+        if {![dict exists $table $name]} {fail 400 "$message: $name"}
     }
 }
 
@@ -143,7 +143,7 @@ proc ::ttrek::web::host::statement {tables write query} {
     foreach path {values {on_conflict values}} {
         if {![dict exists $query {*}$path]} continue
         set assignments [dict get $query {*}$path]
-        columns $table [dict keys $assignments]
+        columns $table [dict keys $assignments] "Cannot assign app field"
         dict for {name node} $assignments {
             dict set query {*}$path $name [expression $node $bindings 0 $table]
         }
@@ -154,11 +154,19 @@ proc ::ttrek::web::host::statement {tables write query} {
 
 proc ::ttrek::web::host::persist {db tables write operation args} {
     if {$db eq {}} {fail 403 "No database bound to this invocation"}
+    set callbacks [dict create db_dialect [list ::tpersist::db_dialect $db] \
+        db_execute [list ::tpersist::db_execute $db] db_increment [list ::tpersist::db_increment $db]]
+    persist_with $tables $write $callbacks $operation {*}$args
+}
+
+# The launcher supplies the visible schema and execution prefixes. Only a
+# validated logical operation is passed on to the backend.
+proc ::ttrek::web::host::persist_with {tables write callbacks operation args} {
     switch -exact -- $operation {
         db_tables - db_dialect {
             if {[llength $args]} {fail 400 "Unexpected arguments"}
             if {$operation eq "db_tables"} {return [dict keys $tables]}
-            return [::tpersist::db_dialect $db]
+            return [{*}[dict get $callbacks db_dialect]]
         }
         db_execute {
             set options [lassign $args query]
@@ -167,7 +175,7 @@ proc ::ttrek::web::host::persist {db tables write operation args} {
                 if {$key ni {-nulls -params}} {fail 400 "Unsupported execution option"}
             }
             set query [statement $tables $write $query]
-            return [::tpersist::db_execute $db $query {*}$options]
+            return [{*}[dict get $callbacks db_execute] $query {*}$options]
         }
         db_increment {
             if {!$write} {fail 403 "This invocation is read-only"}
@@ -181,7 +189,7 @@ proc ::ttrek::web::host::persist {db tables write operation args} {
                 if {$key ni {-initial -types}} {fail 400 "Unsupported counter option"}
                 columns $table [dict keys $fields]
             }
-            return [::tpersist::db_increment $db $name $keys $counter {*}$options]
+            return [{*}[dict get $callbacks db_increment] $name $keys $counter {*}$options]
         }
         default {fail 400 "Unknown persist operation"}
     }

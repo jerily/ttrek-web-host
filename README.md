@@ -15,7 +15,7 @@ proc ::app::home {request params user} {
 The trusted launcher declares the modules and routes. This example can run without accounts, payment keys, or a schema.
 
 ```tcl
-package require ttrek-web-host 0.1.12
+package require ttrek-web-host 0.1.13
 set root [file dirname [file normalize [info script]]]
 set app [dict create package cards root $root modules cards database cards.sqlite3 \
     public home routes {GET / home} handler ::app::home]
@@ -66,6 +66,15 @@ The account mount selects the matching session adapter. Account sessions and bil
 `initialize modulePaths templates ?schemaPath?` reads the app modules and declared table definitions once. `run runtime handler request params user ?db? ?write? ?bindings? ?lockStatement? ?transactionMode? ?finishPrefix?` creates a safe child in the caller's Tcl process, installs the adapters and execution limits, loads the module definitions, checks the three required arguments, and binds the capabilities for this invocation. An optional trusted finish prefix converts the result before a request transaction commits. The host deletes the child on completion. Supply binding names and trusted command prefixes from the launcher.
 
 The standalone router builds the handler's request with `method`, `path`, `action`, `csrf` and `input body`. Raw cookies, server configuration and DB handles stay in the parent. `respond`, `respond_json`, `redirect` and `render` produce the HTTP result. The host authorizes and resolves returned widget plans through the registry.
+
+### Embedding callbacks
+
+The following procedures in `::ttrek::web::host` accept trusted Tcl command prefixes. A launcher constructs these in the parent process.
+
+* `persist_with tables write callbacks operation ?arg ...?` checks operations against the supplied logical tables. Its `db_execute` callback receives the resolved statement and execution options. Its `db_increment` callback receives the table, keys, counter and options. Its `db_dialect` callback takes no arguments. The broker answers `db_tables` from the visible schema. The standalone `persist` procedure supplies the connection's ordinary tpersist commands.
+* `member_bindings mounts uid write ?request? ?context?` returns the safe-command bindings for prepared mount instances. Each entry supplies its prefix and a trusted `service`, `write_service`, or `request_service` as described below. Pass the access granted for this invocation.
+* `invoke site handler input params user write commands ?transactions? ?finish? ?executor?` runs standalone handlers in a fresh safe Tcl interpreter. An embedding caller can explicitly pass an executor as the last argument to run in its own isolation boundary. It receives the preceding arguments, including the finish prefix. The executor owns execution and transaction scope and calls a supplied finish prefix with the raw result before committing. Standalone HTTP routes and scheduled jobs use the built-in safe runner.
+* `handler_response templates maxWidgets fragments render result` returns the validated `statusCode`, `headers`, and `body`. A terminal widget page calls `fragments plan` and then `render templates name fields`. Supply empty prefixes for handlers that return ordinary responses only. The standalone `response` procedure also applies the site's HTTP headers.
 
 Register shared masters in the app manifest, for example `"layoutContexts": {"layout-studio.jinja": "::app::studio_layout"}`. A generated page inherits the provider with `extends`. When mounting a native page with an app master, pass `-layout-context [::ttrek::web::host::layout_callback $site $master]` along with the selected master template. Account and billing setup do this automatically for the configured app layout. Both handlers and providers can call `asset add studio /style.css`. The master can iterate over `layout.css` and `layout.js`. [Layout provider and asset reference](https://github.com/jerily/ttrek.ai/blob/main/docs/render.md#shared-layout-context)
 
