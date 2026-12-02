@@ -411,8 +411,12 @@ proc ::ttrek::web::host::open_site {app config initialize} {
                 set fragments [list ::ttrek::web::host::layout_fragments [dict get $site widgets]]
             }
             set currentUser {}
-            if {[dict exists $site auth]} {set currentUser [list ::ttrek::web::user::current_user [dict get $site auth]]}
-            [dict get $site layouts] bind $currentUser [dict getdef $site prefs {}] $widget $fragments
+            set checkPermission {}
+            if {[dict exists $site auth]} {
+                set currentUser [list ::ttrek::web::user::current_user [dict get $site auth]]
+                set checkPermission [list ::ttrek::web::user::has_permission [dict get $site auth -store]]
+            }
+            [dict get $site layouts] bind $currentUser [dict getdef $site prefs {}] $widget $fragments $checkPermission
         }
         routes $site $router
     } on error {message opts} {
