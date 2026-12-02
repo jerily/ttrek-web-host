@@ -73,7 +73,7 @@ proc ::ttrek::web::host::configuration {app {file {}}} {
     dict set config local $local
     dict set config data_directory [file normalize [dict get $config data_directory]]
     if {[dict getdef $app accounts_enabled false]} {
-        package require ttrek-web-user 2.0.3
+        package require ttrek-web-user 2.0.4
         ::ttrek::web::user::access_config [dict get $config groups] [dict getdef $app permissions {}]
     }
     return $config
@@ -301,7 +301,7 @@ proc ::ttrek::web::host::read_templates {directory {prefix {}}} {
 
 # Open account, database and application services before installing routes.
 proc ::ttrek::web::host::open_site {app config initialize} {
-    package require ttrek-web-user 2.0.3
+    package require ttrek-web-user 2.0.4
     package require ttrek-web-widgets 0.1.3
     package require tpathexp 1.2
     package require topenapi 0.2.0

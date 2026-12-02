@@ -1,5 +1,5 @@
 package require Tcl 9.1
-package require ttrek-web-adapters 0.1.14
+package require ttrek-web-adapters 0.1.15
 package require ttrek-web-core 0.2.10
 package require tpersist 0.1.13
 
@@ -9,4 +9,4 @@ namespace eval ::ttrek::web::host {
     }
     unset module
 }
-package provide ttrek-web-host 0.1.14
+package provide ttrek-web-host 0.1.15

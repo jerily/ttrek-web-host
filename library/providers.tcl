@@ -54,7 +54,7 @@ proc ::ttrek::web::host::open_record {site user grants id} {
     set row [row $db [dict get $spec table] [list [dict get $spec key] $id]]
     if {$row eq {}} {fail 404 "Record not found."}
     if {[dict get $row [dict get $spec owner]] ne $uid} {
-        if {![dict exists $spec shares] || [dict get $spec grant] ni $grants ||
+        if {![dict exists $spec shares] || ![::ttrek::web::user::permission_granted $grants [dict get $spec grant]] ||
             [row $db [dict get $spec shares] [list [dict get $spec reference] $id [dict get $spec member] $uid]] eq {}} {
             fail 404 "Record not found."
         }
@@ -139,7 +139,7 @@ proc ::ttrek::web::host::bindings {site user grants capabilities id write {reque
         }
         set backend [list ::ttrek::web::host::payment_call [dict get $site payments] $uid]
         set access [expr {$write && $uid ne {}}]
-        if {$access && "app.admin" in $grants && "create_offer" in $capabilities} {set access catalog_admin}
+        if {$access && [::ttrek::web::user::permission_granted $grants payments.publish] && "create_offer" in $capabilities} {set access catalog_admin}
         if {$write && $uid ne {}} {
             set actions [lsearch -all -inline -regexp $capabilities {^checkout_(submit|recover)$}]
             set access [dict create access $access checkout_actions $actions]
@@ -277,7 +277,7 @@ proc ::ttrek::web::host::handle {site action request context params} {
     set grants {}
     if {$uid ne {}} {set grants [::ttrek::web::user::permissions [dict get $site store] $uid]}
     dict for {permission actions} [dict getdef $app permission_routes {}] {
-        if {$action in $actions && $permission ni $grants} {fail 403 "Permission required."}
+        if {$action in $actions && ![::ttrek::web::user::permission_granted $grants $permission]} {fail 403 "Permission required."}
     }
     set form {}
     set csrf {}
