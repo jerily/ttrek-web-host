@@ -12,10 +12,10 @@ proc ::app::home {request params user} {
 }
 ```
 
-The trusted launcher declares the modules and routes. This example can run without accounts, payment keys, or a schema.
+Declare `tpersist-sqlite` in the application's `ttrek.json` for this example. The trusted launcher declares the modules and routes. This example can run without accounts, payment keys, or a schema.
 
 ```tcl
-package require ttrek-web-host 0.1.13
+package require ttrek-web-host 0.1.14
 set root [file dirname [file normalize [info script]]]
 set app [dict create package cards root $root modules cards database cards.sqlite3 \
     public home routes {GET / home} handler ::app::home]
@@ -55,7 +55,7 @@ dict set config database [dict create dialect postgresql host localhost port 543
     database cards user cards password $password]
 ```
 
-Use `dialect mysql` and the MySQL endpoint. Server drivers use their default port when it is omitted. PostgreSQL accepts `sslmode`, `encoding` and `timeout`. MySQL accepts `socket` and the TDBC `ssl_ca`, `ssl_capath`, `ssl_cert`, `ssl_key` and `ssl_cipher` options. The host package depends on libpq and libmysqlclient as well as the Tcl drivers. Create the target database and grant the application user permission to create its tables and indexes.
+Use `dialect mysql` and the MySQL endpoint. Server drivers use their default port when it is omitted. PostgreSQL accepts `sslmode`, `encoding` and `timeout`. MySQL accepts `socket` and the TDBC `ssl_ca`, `ssl_capath`, `ssl_cert`, `ssl_key` and `ssl_cipher` options. Declare the packages for the selected dialect in the application’s `ttrek.json`. SQLite uses `tpersist-sqlite`, PostgreSQL uses `tpersist-postgresql` and `libpq`, and MySQL uses `tpersist-mysql` and `libmysqlclient`. Applications with accounts also need the matching `tsession-sqlite`, `tsession-postgres`, or `tsession-mysql` package. On glibc systems, MySQL launchers should load `tpersist-mysql` before Tink. Create the target database and grant the application user permission to create its tables and indexes.
 
 Provision the MySQL database with character set `utf8mb4` and collation `utf8mb4_0900_bin` so account, session and billing tables compare opaque IDs exactly, including case and trailing spaces. Existing tables retain their column collations when the database default changes.
 
