@@ -15,7 +15,7 @@ proc ::app::home {request params user} {
 Declare `tpersist-sqlite` in the application's `ttrek.json` for this example. The trusted launcher declares the modules and routes. This example can run without accounts, payment keys, or a schema.
 
 ```tcl
-package require ttrek-web-host 0.1.19
+package require ttrek-web-host 0.1.20
 set root [file dirname [file normalize [info script]]]
 set app [dict create package cards root $root modules cards database cards.sqlite3 \
     public home routes {GET / home} handler ::app::home]
@@ -63,7 +63,7 @@ The account mount selects the matching session adapter. Account sessions and bil
 
 ## Handler execution
 
-`initialize modulePaths templates ?schemaPath?` reads the app modules and declared table definitions once. `run runtime handler request params user ?db? ?write? ?bindings? ?lockStatement? ?transactionMode? ?finishPrefix?` creates a safe child in the caller's Tcl process, installs the adapters and execution limits, loads the module definitions, checks the three required arguments, and binds the capabilities for this invocation. An optional trusted finish prefix converts the result before a request transaction commits. The host deletes the child on completion. Supply binding names and trusted command prefixes from the launcher.
+`initialize modulePaths templates ?schemaPath ...?` reads the app modules and declared table definitions once. `run runtime handler request params user ?db? ?write? ?bindings? ?lockStatement? ?transactionMode? ?finishPrefix?` creates a safe child in the caller's Tcl process, installs the adapters and execution limits, loads the module definitions, checks the three required arguments, and binds the capabilities for this invocation. An optional trusted finish prefix converts the result before a request transaction commits. The host deletes the child on completion. Supply binding names and trusted command prefixes from the launcher.
 
 The standalone router builds the handler's request with `method`, `path`, `action`, `csrf` and `input body`. Raw cookies, server configuration and DB handles stay in the parent. `respond`, `respond_json`, `redirect` and `render` produce the HTTP result. The host authorizes and resolves returned widget plans through the registry.
 
@@ -79,6 +79,25 @@ The following procedures in `::ttrek::web::host` accept trusted Tcl command pref
 Register shared masters in the app manifest, for example `"layoutContexts": {"layout-studio.jinja": "::app::studio_layout"}`. A generated page inherits the provider with `extends`. When mounting a native page with an app master, pass `-layout-context [::ttrek::web::host::layout_callback $site $master]` along with the selected master template. Account and billing setup do this automatically for the configured app layout. Both handlers and providers can call `asset add studio /style.css`. The master can iterate over `layout.css` and `layout.js`. [Layout provider and asset reference](https://github.com/jerily/ttrek.ai/blob/main/docs/render.md#shared-layout-context)
 
 Declare a tpersist JSON file under `schema` to enable app queries. The persistence broker checks table and column references against that schema. SELECT operations return up to 100 rows per page. Apply the authenticated owner's predicates in the handler for private data. Only an authenticated same-origin POST receives request write access. By default a writable invocation runs in one transaction. List actions that perform provider I/O under `scoped_transactions` to commit short local operations independently. In scoped mode the broker permits writes only inside `atomic`. The safe command `atomic [list ::app::procedure arg ...]` executes the child procedure inside a host-owned transaction. Errors roll back before returning to the caller. A configured `mode_guard` also locks the guard row before the child reads (SQLite takes a database write lock).
+
+For a generated app with several schema files, set the launcher's `schemas` to an ordered list of paths relative to its root. A launcher importing the generated layout can use the following. Filenames order the definitions so a parent table precedes children in other files. The single-file `schema` option also accepts paths containing spaces.
+
+```tcl
+set schemaFiles [lsort [glob -nocomplain -tails -directory [file join $root sql] *.json]]
+dict set app schemas [lmap name $schemaFiles {file join sql $name}]
+```
+
+### Offline reference data and presets
+
+Point the launcher's `root` at the unpacked revision, including `app.json`, `sql/` and `data/`. Set its writable `data_directory` outside the bundled `data/` directory. When `open_site` opens the app, it validates the declared JSONL archives and stages them privately. Reference data and preset previews are available before the app creates any records. Use `pack list alias table ?offset? ?limit?` and `pack lookup alias table column key` to read reference rows. Use `pack presets ?purpose?` and `pack preview preset sourceTable ?offset? ?limit?` to show the setup choices. The files travel with the revision and the launcher can use them offline.
+
+For setup, enable accounts, bind the POST form's OpenAPI operation, and authorize its declared `access.permission` in the launcher. Submit the session's CSRF token under `csrf`. On an authenticated same-origin POST in request transaction mode, call `pack apply preset` for application scope or `pack apply preset organization` for organization scope. The launcher checks the declared route permission and current organization membership. The apply transaction inserts the selected records and writes the result in its private `ttrek_preset_receipts` table. Retrying returns the recorded receipt. [Data declaration and handler examples](https://github.com/jerily/ttrek.ai/blob/main/docs/data-packs.md)
+
+Preset application supports SQLite and PostgreSQL. MySQL sites can list presets, preview their rows and read reference data offline. On MySQL, `pack apply` returns an error before executing any database commands.
+
+## Bundled catalog images
+
+For a ttrek.ai source download, point the launcher's `root` at the unpacked app. The host checks `ttrek-images.json` against the keys and widths in `app.json` at startup. Handlers and layout providers can use `cdn get_image_url key width`. The router serves the corresponding `ttrek-export/images/<digest>/<width>.webp` file from the app's origin.
 
 ## Mounted services
 

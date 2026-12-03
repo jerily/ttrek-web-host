@@ -1,5 +1,5 @@
 package require tcltest
-package require -exact ttrek-web-host 0.1.19
+package require -exact ttrek-web-host 0.1.20
 namespace import ::tcltest::test
 
 # A second standalone application with a public route, no account or payment mounts.
@@ -67,6 +67,33 @@ test public-app {ordinary router dispatch executes a safe handler with a 100-row
     set response [[dict get $site router] dispatch {method GET path /} {}]
     list [dict get $response statusCode] [dict get $response body]
 } -result {200 {home 100 {} {}}}
+
+test bundled-image {manifest key resolves offline and only its declared width can be served} -setup {
+    set photoRoot [::tcltest::makeDirectory image-app]
+    set digest [string repeat a 64]
+    file mkdir [file join $photoRoot library]
+    file mkdir [file join $photoRoot ttrek-export images $digest]
+    ::tcltest::makeFile [format {{"hero":"%s"}} $digest] ttrek-images.json $photoRoot
+    ::tcltest::makeFile {{"images":{"hero":{"id":"extimg_000000000000000000000000000","widths":[1]}}}} app.json $photoRoot
+    ::tcltest::makeFile {proc ::app::image {request params user} {respond 200 [cdn get_image_url hero 1]}} library/page.tcl $photoRoot
+    set bytes [binary decode base64 UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=]
+    set fd [open [file join $photoRoot ttrek-export images $digest 1.webp] wb]
+    try {puts -nonewline $fd $bytes} finally {close $fd}
+    set photoApp [dict create root $photoRoot package photo database photo.sqlite3 modules page \
+        public home routes {GET / home} handler ::app::image]
+    set photoSite [::ttrek::web::host::open_site $photoApp [dict create data_directory [file join $photoRoot state] origin http://localhost] true]
+} -body {
+    set router [dict get $photoSite router]
+    set url [dict get [$router dispatch {method GET path /} {}] body]
+    set get [$router dispatch [dict create method GET path $url] {}]
+    set head [$router dispatch [dict create method HEAD path $url] {}]
+    list [expr {$url eq "/_ttrek/images/$digest/1.webp"}] [dict get $get headers content-type] \
+        [expr {[binary decode base64 [dict get $get body]] eq $bytes}] [dict get $head body] \
+        [dict get [$router dispatch [dict create method GET path /_ttrek/images/$digest/2.webp] {}] statusCode]
+} -cleanup {
+    ::ttrek::web::host::close_site $photoSite
+    ::tcltest::removeDirectory image-app
+} -result {1 image/webp 1 {} 404}
 
 test standalone-route-interpreter {each router dispatch uses a fresh Tcl safe interpreter} -setup {
     set children {}
@@ -214,6 +241,76 @@ test schema-access {only declared tables are visible and reads cannot mutate the
     list [exercise catalog] [catch {exercise disallowed} msg opts] [dict get $opts -errorcode] \
         [catch {exercise write} msg opts] [dict get $opts -errorcode]
 } -result {cards 1 {TTREK DATA 400} 1 {TTREK DATA 403}}
+
+test multiple-schemas {an ordered schema list provisions all tables and exposes them in the safe handler} -setup {
+    set schemaRoot [::tcltest::makeDirectory multi-schema-app]
+    file mkdir [file join $schemaRoot sql] [file join $schemaRoot library]
+    file copy [file join $root library cards.tcl] [file join $schemaRoot library cards.tcl]
+    file copy [file join $root cards.json] [file join $schemaRoot sql {01 cards.json}]
+    ::tcltest::makeFile {{"version":1,"tables":[{"name":"labels","columns":{
+        "id":{"type":"integer","primary_key":true},"card_id":{"type":"integer","not_null":true}},
+        "foreign_keys":[{"columns":["card_id"],"table":"cards","referenced_columns":["id"]}]}]}} sql/02-labels.json $schemaRoot
+    set multiApp [dict replace [dict remove $app schema] root $schemaRoot schemas [list {sql/01 cards.json} sql/02-labels.json]]
+    set multiConfig [dict create data_directory [file join $schemaRoot store] origin http://localhost]
+    set multiSite [::ttrek::web::host::open_site $multiApp $multiConfig true]
+} -body {
+    set conn [dict get $multiSite db]
+    set rt [dict get $multiSite runtime]
+    set handlerTables [::ttrek::web::host::run $rt ::app::exercise catalog {} {} $conn]
+    set row [::tpersist::db_values [::tpersist::db_insert labels] {id 1 card_id 9}]
+    set fkError [catch {::tpersist::db_execute $conn $row}]
+    ::tpersist::db_execute $conn [::tpersist::db_values [::tpersist::db_insert cards] {id 9 title leaf}]
+    ::tpersist::db_execute $conn $row
+    set singular [dict replace [dict remove $multiApp schemas] schema {sql/01 cards.json}]
+    list $handlerTables $fkError [dict keys [dict get [::ttrek::web::host::app_runtime $singular {}] tables]] \
+        [catch {::ttrek::web::host::app_runtime [dict merge $multiApp [dict create schema cards.json]] {}}]
+} -cleanup {
+    if {[info exists multiSite]} {::ttrek::web::host::close_site $multiSite}
+    ::tcltest::removeDirectory multi-schema-app
+} -result {{cards labels} 1 cards 1}
+
+test multiple-schemas-rollback {failed additive migration rolls back earlier schema files} -setup {
+    set schemaRoot [::tcltest::makeDirectory multi-schema-fail]
+    file mkdir [file join $schemaRoot sql] [file join $schemaRoot library] [file join $schemaRoot store]
+    file copy [file join $root library cards.tcl] [file join $schemaRoot library cards.tcl]
+    file copy [file join $root cards.json] [file join $schemaRoot sql first.json]
+    ::tcltest::makeFile {{"version":1,"tables":[{"name":"existing","columns":{
+        "id":{"type":"integer","primary_key":true},"title":{"type":"text","not_null":true}}}]}} sql/fail.json $schemaRoot
+    set dbPath [file join $schemaRoot store legacy.sqlite3]
+    set legacy [::tpersist::db_connect -database $dbPath -autobegin false]
+    ::tpersist::db_create_table $legacy [::tpersist::db_define_table existing {id {type integer primary_key true}}]
+    ::tpersist::db_execute $legacy [::tpersist::db_values [::tpersist::db_insert existing] {id 1}]
+    set upgrade [dict replace [dict remove $app schema] root $schemaRoot schemas {sql/first.json sql/fail.json} database legacy.sqlite3]
+} -body {
+    set failed [catch {::ttrek::web::host::open_site $upgrade [dict create data_directory [file join $schemaRoot store] origin http://localhost] true}]
+    list $failed [::tpersist::db_tables $legacy] [dict get [::tpersist::db_execute $legacy [::tpersist::db_select existing]] rows]
+} -cleanup {
+    ::tpersist::db_disconnect $legacy
+    ::tcltest::removeDirectory multi-schema-fail
+} -result {1 existing {{id 1}}}
+
+test reserved-preset-receipts {a declared receipt table or index fails before app DDL} -setup {
+    set schemaRoot [::tcltest::makeDirectory reserved-pack-app]
+    file mkdir [file join $schemaRoot sql] [file join $schemaRoot library]
+    file copy [file join $root library cards.tcl] [file join $schemaRoot library cards.tcl]
+    ::tcltest::makeFile {{"presets":{"example":{}}}} app.json $schemaRoot
+    set reservedApp [dict replace [dict remove $app schema] root $schemaRoot]
+    set reservedConfig [dict create data_directory [file join $schemaRoot store] origin http://localhost]
+} -body {
+    set result {}
+    foreach {file declaration} {
+        tables {{"version":1,"tables":[{"name":"Ttrek_Preset_Receipts","columns":{"id":{"type":"integer"}}}]}}
+        indexes {{"version":1,"tables":[{"name":"test","columns":{"id":{"type":"integer"}},"indexes":[{"name":"ttrek_preset_receipts","columns":["id"]}]}]}}
+    } {
+        ::tcltest::makeFile $declaration sql/$file.json $schemaRoot
+        dict set reservedApp schemas [list sql/$file.json]
+        set rejected [catch {::ttrek::web::host::open_site $reservedApp $reservedConfig true} message]
+        lappend result $rejected [string match {*reserve ttrek_preset_receipts*} $message]
+    }
+    set conn [::tpersist::db_connect -database [file join $schemaRoot store cards.sqlite3] -autobegin false]
+    try {lappend result [::tpersist::db_tables $conn]} finally {::tpersist::db_disconnect $conn}
+    set result
+} -cleanup {::tcltest::removeDirectory reserved-pack-app} -result {1 1 1 1 {}}
 
 test rollback {a failed child operation rolls back writes on the borrowed connection} -body {
     set failures [list [catch {exercise rollback true}] [catch {exercise abort true}]]

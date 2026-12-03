@@ -25,7 +25,7 @@ proc ::ttrek::web::host::configure {args} {
 }
 
 # All paths and command prefixes in this interface come from the trusted launcher.
-proc ::ttrek::web::host::initialize {modules templates {schema {}}} {
+proc ::ttrek::web::host::initialize {modules templates args} {
     set sources {}
     foreach path $modules {
         set fd [open $path r]
@@ -37,12 +37,22 @@ proc ::ttrek::web::host::initialize {modules templates {schema {}}} {
         lappend sources $module
     }
     set tables {}
-    if {$schema ne {}} {
-        foreach table [dict get [::tpersist::db_read_schema $schema] tables] {
-            dict set tables [dict get $table name] $table
+    set objects {}
+    foreach path $args {
+        if {$path eq {}} continue
+        set document [::tpersist::db_read_schema $path]
+        foreach object [concat [dict get $document tables] [dict get $document indexes]] {
+            set name [string tolower [dict get $object name]]
+            if {[dict exists $objects $name] && [dict get $objects $name] ne $path} {
+                error "Duplicate app schema object '$name' in [dict get $objects $name] and $path"
+            }
+            dict set objects $name $path
         }
+        foreach table [dict get $document tables] {dict set tables [dict get $table name] $table}
     }
-    dict create source [join $sources \n] templates $templates tables $tables
+    set runtime [dict create source [join $sources \n] templates $templates tables $tables]
+    if {[dict exists $objects ttrek_preset_receipts]} {dict set runtime receiptNameDeclared true}
+    return $runtime
 }
 
 # Evaluate an explicitly supplied child invocation, never a script in the parent.
@@ -103,6 +113,9 @@ proc ::ttrek::web::host::app_interp {runtime} {
         interp limit $child command -value [dict get $limits safe_interp_command_limit]
         interp limit $child time -seconds [expr {[clock seconds] + [dict get $limits safe_interp_time_limit]}]
         interp eval $child [dict get $runtime source]
+        if {[dict exists $runtime imageUrls]} {
+            interp alias $child ::cdn {} ::ttrek::web::host::bundled_image_url [dict get $runtime imageUrls]
+        }
         return $child
     } on error {message opts} {
         interp delete $child
@@ -113,6 +126,9 @@ proc ::ttrek::web::host::app_interp {runtime} {
 # Native pages have no app handler on the stack. Give their provider only
 # the request's presentation bindings and the same execution limits.
 proc ::ttrek::web::host::run_layout {runtime db provider request params user bindings} {
+    if {[dict exists $runtime packs]} {
+        dict set bindings pack [list ::ttrek::web::packs::command [dict get $runtime packs] {} {} {} {} GET {} {}]
+    }
     set child [app_interp $runtime]
     try {
         ::ttrek::web::adapters::check_handler $child $provider
@@ -151,6 +167,13 @@ proc ::ttrek::web::host::run {runtime handler request params user {db {}} {write
                     if {$lock ne {}} {::tpersist::db_execute $db $lock}
                     set result [{*}$command]
                     if {$finish ne {}} {set result [{*}$finish $result]}
+                    if {[dict exists $runtime packs]} {
+                        set status [lindex $result 0]
+                        if {[dict exists $result statusCode]} {set status [dict get $result statusCode]}
+                        if {[string is integer -strict $status] && $status >= 400} {
+                            throw {TTREK HOST PACK_RESPONSE} $result
+                        }
+                    }
                     set result
                 }]
             }
@@ -158,6 +181,8 @@ proc ::ttrek::web::host::run {runtime handler request params user {db {}} {write
             if {$finish ne {}} {return [{*}$finish $result]}
             return $result
         }
+    } trap {TTREK HOST PACK_RESPONSE} {result} {
+        return $result
     } finally {
         interp delete $child
         if {[info exists invocation]} {$invocation destroy}

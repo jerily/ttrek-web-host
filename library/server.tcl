@@ -1,14 +1,26 @@
 proc ::ttrek::web::host::register {package root} {::ttrek::web::core::register $package $root}
 
+# Schema paths come from the trusted launcher. Preserve singular paths
+# verbatim (they may contain spaces); the plural option is an ordered Tcl list.
+proc ::ttrek::web::host::schema_paths {app} {
+    if {[dict exists $app schema] && [dict exists $app schemas]} {error "Choose one launcher option: schema or schemas"}
+    set paths [dict getdef $app schemas {}]
+    if {[dict exists $app schema]} {set paths [list [dict get $app schema]]}
+    return [lmap path $paths {file join [dict get $app root] $path}]
+}
+
+proc ::ttrek::web::host::apply_schemas {db paths} {
+    foreach path $paths {::tpersist::db_apply_schema $db $path -additive true}
+}
+
 proc ::ttrek::web::host::app_runtime {app templates} {
     set root [dict get $app root]
     set modules [lmap module [dict get $app modules] {file join $root library $module.tcl}]
-    set schema {}
-    if {[dict exists $app schema]} {set schema [file join $root [dict get $app schema]]}
+    set paths [schema_paths $app]
     variable definitions
-    set key [list $modules $schema [dict getdef $app mode_guard {}]]
+    set key [list $modules $paths [dict getdef $app mode_guard {}]]
     if {![info exists definitions($key)]} {
-        set runtime [initialize $modules {} $schema]
+        set runtime [initialize $modules {} {*}$paths]
         if {[dict exists $app mode_guard]} {dict unset runtime tables [lindex [dict get $app mode_guard] 0]}
         set definitions($key) $runtime
     }
@@ -111,6 +123,34 @@ proc ::ttrek::web::host::composition {manifest overrides} {
     }
     if {[dict size $overrides]} {error "Unknown mount section: [lindex [dict keys $overrides] 0]"}
     return [dict create mount_entries $entries mount_settings $settings layoutContexts [::ttrek::web::adapters::layout_contexts $document]]
+}
+
+# Resolve revision data once when the standalone launcher opens its site.
+proc ::ttrek::web::host::open_packs {siteVar runtimeVar app} {
+    upvar 1 $siteVar site $runtimeVar runtime
+    set root [dict get $app root]
+    set path [file join $root [dict getdef $site config manifest [dict getdef $app mount_manifest app.json]]]
+    if {![file isfile $path]} {return}
+    set document [lindex [::tjson::json_to_typed -maxbytes 65536 [::ttrek::web::core::read_text $path]] 1]
+    if {![dict exists $document referenceData] && ![dict exists $document presets]} {return}
+    set refs [::ttrek::web::packs::node [dict getdef $document referenceData {M {}}] M]
+    set presets [::ttrek::web::packs::node [dict getdef $document presets {M {}}] M]
+    if {[dict size $presets] && [dict exists $runtime receiptNameDeclared]} {
+        error "Preset-enabled apps reserve ttrek_preset_receipts for setup receipts"
+    }
+    set tables [dict get $runtime tables]
+    set packs [::ttrek::web::packs::prepare $root $refs $presets $tables [dict keys $tables]]
+    if {$packs eq {}} {return}
+    dict set runtime packs $packs
+    if {![dict size $presets]} {return}
+    set router [::tpathexp::router]
+    dict set site packRoutes $router
+    foreach entry [::ttrek::web::packs::node [dict get $document routes] L] {
+        set route [::tjson::typed_to_simple $entry]
+        if {"POST" in [dict get $route methods] && [dict exists $route access permission]} {
+            $router add POST [dict get $route path] [dict get $route access permission] -strict true
+        }
+    }
 }
 
 # Native account and payment services each have one installation per site.
@@ -366,6 +406,8 @@ proc ::ttrek::web::host::open_site {app config initialize} {
     }
     set site [dict create app $app db $db config [dict remove $config stripe_secret_key database account_keys]]
     try {
+        set runtime [dict replace [app_runtime $app {}] interp_limits $limits]
+        open_packs site runtime $app
         if {$accounts} {
             if {[dict exists $config account_keys]} {
                 set bundle [dict get $config account_keys]
@@ -374,7 +416,10 @@ proc ::ttrek::web::host::open_site {app config initialize} {
         if {$initialize} {
             if {$accounts} {::ttrek::web::user::initdb $db [dict create db_dialect $dialect]}
             if {$payments} {::ttrek::web::payments::initdb $db}
-            if {[dict exists $app schema]} {::tpersist::db_apply_schema $db [file join $root [dict get $app schema]] -additive true}
+            set paths [schema_paths $app]
+            if {[llength $paths] > 1 && $dialect in {sqlite postgresql}} {
+                ::tpersist::db_transaction $db {apply_schemas $db $paths}
+            } else {apply_schemas $db $paths}
         }
         install_guard site $app $config $initialize
         set router [::tpathexp::router]
@@ -385,7 +430,12 @@ proc ::ttrek::web::host::open_site {app config initialize} {
             set templates [dict merge $templates [::ttrek::web::widgets::presentation_templates]]
         }
         dict set site templates $templates
-        set runtime [dict replace [app_runtime $app $templates] interp_limits $limits]
+        dict set runtime templates $templates
+        set images [bundled_images $root]
+        if {[dict size $images]} {
+            dict set runtime imageUrls [dict get $images urls]
+            dict set site imageFiles [dict get $images files]
+        }
         if {[dict exists $config mount_settings]} {
             dict append runtime source "\n" [list set ::app::mount_settings [dict get $config mount_settings]] "\n"
         }
@@ -455,6 +505,7 @@ proc ::ttrek::web::host::open_site {app config initialize} {
 
 # Release application mounts and all host-owned resources.
 proc ::ttrek::web::host::close_site {site} {
+    if {[dict exists $site packRoutes]} {[dict get $site packRoutes] destroy}
     if {[dict exists $site layouts]} {[dict get $site layouts] destroy}
     if {[dict exists $site app release_site]} {{*}[dict get $site app release_site] $site}
     if {[dict exists $site router]} {[dict get $site router] destroy}

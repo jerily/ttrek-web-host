@@ -7,6 +7,9 @@ proc ::ttrek::web::host::mount {package router args} {
 }
 
 proc ::ttrek::web::host::routes {site router} {
+    dict for {url file} [dict getdef $site imageFiles {}] {
+        $router add {GET HEAD} $url [list ::ttrek::web::host::bundled_image $file] -strict true
+    }
     if {[dict exists $site widgets]} {
         foreach name {widgets.css widgets.js} {
             set asset [::ttrek::web::widgets::asset $name]
@@ -217,6 +220,22 @@ proc ::ttrek::web::host::checkout_page {site user request params result csrf {co
 proc ::ttrek::web::host::invoke {site handler input params user write commands {transactions request} {finish {}} {executor {}}} {
     if {$executor ne {}} {
         return [{*}$executor $site $handler $input $params $user $write $commands $transactions $finish]
+    }
+    if {[dict exists $site runtime packs]} {
+        set plan [dict get $site runtime packs]
+        dict set commands pack [list ::ttrek::web::packs::command $plan {} {} {} {} GET {} {}]
+        if {$write && $transactions eq "request" && [dict getdef $input method {}] eq "POST" &&
+            [dict exists $site packRoutes] && [dict exists $site store] && [dict exists $user id] &&
+            [dict exists $commands csrf] && [dict exists $input input body csrf]} {
+            set route [[dict get $site packRoutes] match POST [dict get $input path]]
+            set permission [dict getdef $route handler {}]
+            if {$permission ne {} && [::ttrek::web::user::has_permission [dict get $site store] [dict get $user id] $permission] &&
+                [{*}[dict get $commands csrf] verify [dict get $input input body csrf]]} {
+                set db [dict get $site db]
+                set broker [list ::ttrek::web::host::persist $db [dict get $site runtime tables] true]
+                dict set commands pack [list ::ttrek::web::packs::command $plan $broker $db {} {} POST $user $permission]
+            }
+        }
     }
     run [dict get $site runtime] $handler $input $params $user [dict get $site db] $write $commands [dict getdef $site lock {}] $transactions $finish
 }
