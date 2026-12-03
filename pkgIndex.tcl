@@ -1,7 +1,7 @@
 if {![package vsatisfies [package provide Tcl] 9.1]} {return}
-package ifneeded ttrek-web-host 0.1.21 [list source [file join $dir library host.tcl]]
-package ifneeded ttrek-web-host::manifest 0.1.21 [list apply {{dir} {
-    package require ttrek-web-core 0.2.15
+package ifneeded ttrek-web-host 0.1.22 [list source [file join $dir library host.tcl]]
+package ifneeded ttrek-web-host::manifest 0.1.22 [list apply {{dir} {
+    package require ttrek-web-core 0.2.16
     ::ttrek::web::core::register ttrek-web-host $dir
-    package provide ttrek-web-host::manifest 0.1.21
+    package provide ttrek-web-host::manifest 0.1.22
 }} $dir]

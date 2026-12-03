@@ -25,6 +25,7 @@ proc ::ttrek::web::host::app_runtime {app templates} {
         set definitions($key) $runtime
     }
     set templates [dict merge $templates [dict get $definitions($key) templates]]
+    dict set templates icons.jinja [::ttrek::web::components::icon_template]
     return [dict replace $definitions($key) templates $templates]
 }
 
@@ -390,7 +391,7 @@ proc ::ttrek::web::host::open_site {app config initialize} {
 proc ::ttrek::web::host::open_site_version {app config initialize componentVersion} {
     variable widgetLimit
     package require ttrek-web-user 2.0.7
-    package require ttrek-web-widgets 0.1.6
+    package require ttrek-web-widgets 0.1.7
     package require tpathexp 1.2
     package require topenapi 0.2.0
     variable interp_defaults
@@ -452,13 +453,11 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentVersi
         dict set site router $router
         set templates [dict get $runtime templates]
         set bundles [dict getdef $site config assetBundles {}]
-        if {[llength $bundles]} {
-            ::ttrek::web::core::install_component_routes $router
-            dict set runtime assetBundles $bundles
-            dict set runtime componentVersion $componentVersion
-        }
+        ::ttrek::web::core::install_component_routes $router
+        dict set runtime assetBundles $bundles
+        dict set runtime componentVersion $componentVersion
         set providers [dict getdef $config layoutContexts {}]
-        if {[dict size $providers] && [dict exists $app widgets]} {
+        if {[dict size $providers]} {
             set templates [dict merge $templates [::ttrek::web::widgets::presentation_templates]]
         }
         dict set site templates $templates
@@ -496,21 +495,19 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentVersi
                 dict set site validators $action [::topenapi::compile $operation]
             }
         }
-        if {[dict exists $app widgets]} {
-            set auth [dict getdef $site auth {}]
-            set authorize {}
-            if {$accounts} {set authorize [list ::ttrek::web::user::widget_access $auth]}
-            set registry [::ttrek::web::widgets::Registry new $authorize]
-            dict set site widgets $registry
-            foreach provider [dict get $app widgets] {
-                if {$provider eq "ttrek-web-user"} {
-                    $registry register $provider $auth -templates [dict get $auth -templates]
-                } else {
-                    $registry register $provider $auth -connection $db -templates $templates
-                }
+        set auth [dict getdef $site auth {}]
+        set authorize {}
+        if {$accounts} {set authorize [list ::ttrek::web::user::widget_access $auth]}
+        set registry [::ttrek::web::widgets::Registry new $authorize]
+        dict set site widgets $registry
+        foreach provider [dict getdef $app widgets {}] {
+            if {$provider eq "ttrek-web-user"} {
+                $registry register $provider $auth -templates [dict get $auth -templates]
+            } else {
+                $registry register $provider $auth -connection $db -templates $templates
             }
-            dict set site elements [::ttrek::web::widgets::catalog [dict get $app widgets]]
         }
+        dict set site elements [::ttrek::web::widgets::catalog [dict getdef $app widgets {}]]
         if {[dict exists $app prepare_site]} {set site [{*}[dict get $app prepare_site] $site $initialize]}
         if {[dict exists $site layouts]} {
             set widget {}

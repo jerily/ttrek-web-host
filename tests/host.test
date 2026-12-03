@@ -1,5 +1,5 @@
 package require tcltest
-package require -exact ttrek-web-host 0.1.21
+package require -exact ttrek-web-host 0.1.22
 namespace import ::tcltest::test
 
 # A second standalone application with a public route, no account or payment mounts.
@@ -118,6 +118,32 @@ test page-assets-without-bundles {standalone masters can render a raw stylesheet
     ::ttrek::web::host::close_site $plainSite
     ::tcltest::removeDirectory plain-asset-app
 } -result {{} 1 200 1}
+
+test standalone-icons {unmounted app uses the inline widget, dynamic template map, and same-origin assets} -setup {
+    set iconRoot [::tcltest::makeDirectory icon-app]
+    file mkdir [file join $iconRoot library] [file join $iconRoot templates]
+    ::tcltest::makeFile {{"mounts":[]}} app.json $iconRoot
+    ::tcltest::makeFile {proc ::app::home {request params user} {
+        set plan [widget collect {icons/inline {name heroicons/20/solid/check} done}]
+        render home.jinja [dict create key {S lucide/calendar} url [list S [asset icon lucide/calendar]]] -widgets $plan
+    }} library/page.tcl $iconRoot
+    ::tcltest::makeFile {{% include "widgets.jinja" %}<img src="{{ icons[key] }}" data-url="{{ url }}">{{ widget("done") }}} templates/home.jinja $iconRoot
+    set iconApp [dict create root $iconRoot package icons database app.sqlite3 modules page public home routes {GET / home} handler ::app::home]
+    set iconSite [::ttrek::web::host::open_site $iconApp [dict create data_directory [file join $iconRoot state] origin http://localhost] true]
+} -body {
+    set iconRouter [dict get $iconSite router]
+    set iconUrl [::ttrek::web::components::icon lucide/calendar]
+    set iconResponse [$iconRouter dispatch {method GET path /}]
+    set iconHtml [dict get $iconResponse body]
+    set iconGet [$iconRouter dispatch [dict create method GET path $iconUrl]]
+    set iconHead [$iconRouter dispatch [dict create method HEAD path $iconUrl]]
+    list [dict get $iconResponse statusCode] [expr {[string first "src=\"$iconUrl\" data-url=\"$iconUrl\"" $iconHtml] >= 0}] \
+        [string match {*<svg *aria-hidden="true"*} $iconHtml] [dict get $iconGet headers content-type] \
+        [string match *<svg* [binary decode base64 [dict get $iconGet body]]] [dict get $iconHead body]
+} -cleanup {
+    ::ttrek::web::host::close_site $iconSite
+    ::tcltest::removeDirectory icon-app
+} -result {200 1 1 image/svg+xml 1 {}}
 
 test bundled-image {manifest key resolves offline and only its declared width can be served} -setup {
     set photoRoot [::tcltest::makeDirectory image-app]
