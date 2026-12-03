@@ -85,14 +85,14 @@ test bundle-revision {standalone downloads resolve and serve their pinned module
     set bundleSite [::ttrek::web::host::open_site $bundleApp $config true]
 } -body {
     set router [dict get $bundleSite router]
-    set bundle [::ttrek::web::components::resolve markdown-editor]
+    set bundle [::ttrek::web::components::with_version 0.1.0 {::ttrek::web::components::resolve markdown-editor}]
     set url [dict get $bundle module]
     set html [dict get [$router dispatch {method GET path /}] body]
     set get [::ttrek::web::host::dispatch_request $bundleSite [dict create method GET path $url] {}]
     ::tcltest::makeFile {{"dependencies":{"ttrek-web-components":"=999.0.0"}}} ttrek.json $bundleRoot
     list [expr {[string first $url $html] >= 0}] [expr {[string first [lindex [dict get $bundle css] 0] $html] >= 0}] \
         [dict get $get statusCode] [expr {[binary decode base64 [dict get $get body]] eq \
-        [dict get [::ttrek::web::components::asset [file tail $url]] body]}] \
+        [dict get [::ttrek::web::components::with_version 0.1.0 {::ttrek::web::components::asset [file tail $url]}] body]}] \
         [catch {::ttrek::web::host::open_site $bundleApp $config false} message] [string match {*999.0.0*} $message]
 } -cleanup {
     ::ttrek::web::host::close_site $bundleSite
@@ -120,7 +120,7 @@ test page-assets-without-bundles {standalone masters can render a raw stylesheet
     ::tcltest::removeDirectory plain-asset-app
 } -result {{} 1 200 1}
 
-test standalone-icons {unmounted app uses the inline widget, dynamic template map, and same-origin assets} -setup {
+test standalone-icons {unmounted app uses the inline widget, icon_url macro, and same-origin assets} -setup {
     set iconRoot [::tcltest::makeDirectory icon-app]
     file mkdir [file join $iconRoot library] [file join $iconRoot templates]
     ::tcltest::makeFile {{"mounts":[]}} app.json $iconRoot
@@ -128,7 +128,7 @@ test standalone-icons {unmounted app uses the inline widget, dynamic template ma
         set plan [widget collect {icons/inline {name heroicons/20/solid/check} done}]
         render home.jinja [dict create key {S lucide/calendar} url [list S [asset icon lucide/calendar]]] -widgets $plan
     }} library/page.tcl $iconRoot
-    ::tcltest::makeFile {{% include "widgets.jinja" %}<img src="{{ icons[key] }}" data-url="{{ url }}">{{ widget("done") }}} templates/home.jinja $iconRoot
+    ::tcltest::makeFile {{% include "widgets.jinja" %}{% include "icons.jinja" %}<img src="{{ icon_url(key) }}" data-url="{{ url }}">{{ widget("done") }}} templates/home.jinja $iconRoot
     set iconApp [dict create root $iconRoot package icons database app.sqlite3 modules page public home routes {GET / home} handler ::app::home]
     set iconSite [::ttrek::web::host::open_site $iconApp [dict create data_directory [file join $iconRoot state] origin http://localhost] true]
 } -body {
