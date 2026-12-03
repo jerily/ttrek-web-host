@@ -294,8 +294,6 @@ proc ::ttrek::web::host::handle {site action request context params} {
         if {$action in $actions && ![::ttrek::web::user::permission_granted $grants $permission]} {fail 403 "Permission required."}
     }
     set form {}
-    set csrf {}
-    if {$uid ne {}} {set csrf [::ttrek::web::user::csrf $auth issue $request $context {}]}
     if {$method eq "POST"} {
         set form [::ttrek::web::core::form $request 24576]
         if {$auth eq {} || ![::ttrek::web::user::csrf $auth verify $request $context [dict getdef $form csrf {}]]} {fail 403 "Invalid form token."}
@@ -334,7 +332,7 @@ proc ::ttrek::web::host::handle {site action request context params} {
     set commands [bindings $site $user $grants $capabilities [dict getdef $params id {}] $write $request $context]
     ::ttrek::web::adapters::bind_http commands $auth $request $context
     if {[dict exists $context layout_fields]} {dict set site runtime layoutFields [dict get $context layout_fields]}
-    set input [dict create action $action path [dict get $request path] method $method csrf $csrf input [dict create body $form]]
+    set input [dict create action $action path [dict get $request path] method $method input [dict create body $form]]
     set transactions [expr {$action in [dict getdef $app scoped_transactions {}] ? "scoped" : "request"}]
     set prefs {}
     try {
@@ -343,16 +341,16 @@ proc ::ttrek::web::host::handle {site action request context params} {
             set mount [dict create ttrek-web-prefs [dict get $site prefs -prefix]]
             ::ttrek::web::adapters::bind commands $mount $mount ttrek-web-prefs $prefs
         }
-        set finish [list ::ttrek::web::host::finish $site $user $request $context $params $capabilities $csrf $prefs]
+        set finish [list ::ttrek::web::host::finish $site $user $request $context $params $capabilities [dict getdef $commands csrf {}] $prefs]
         invoke $site [dict get $app handler] $input $params $user $write $commands $transactions $finish
     } finally {
         if {$prefs ne {}} {$prefs destroy}
     }
 }
 
-proc ::ttrek::web::host::finish {site user request context params capabilities csrf prefs result} {
+proc ::ttrek::web::host::finish {site user request context params capabilities csrfCommand prefs result} {
     if {[lindex $result 0] eq "checkout-page" && "checkout_page" in $capabilities} {
-        set response [checkout_page $site $user $request $params $result $csrf $context]
+        set response [checkout_page $site $user $request $params $result [{*}$csrfCommand issue] $context]
     } else {
         set response [response $result [dict getdef $site widgets {}] $request $context [dict get $site templates]]
     }

@@ -1,5 +1,5 @@
 package require tcltest
-package require -exact ttrek-web-host 0.1.22
+package require -exact ttrek-web-host 0.2.0
 namespace import ::tcltest::test
 
 # A second standalone application with a public route, no account or payment mounts.
@@ -9,6 +9,7 @@ file mkdir [file join $root library]
     proc ::app::home {request params user} {
         set q [persist db_select cards -columns title]
         set rows [dict get [persist db_execute $q] rows]
+        if {[dict exists $request csrf]} {error "Unexpected request token"}
         respond 200 [list [dict get $request action] [llength $rows] [info commands open] [info commands accounts]]
     }
     proc ::app::theme {request params user} {

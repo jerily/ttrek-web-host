@@ -107,7 +107,7 @@ For a ttrek.ai source download, point the launcher's `root` at the unpacked app.
 
 ## Mounted services
 
-On HTTP routes with accounts enabled, the host passes the account mount and request to `ttrek-web-adapters`. The host verifies form POSTs before dispatch and supplies the form token in `dict get $request csrf`.
+On HTTP routes with accounts enabled, the host passes the account mount and request to `ttrek-web-adapters`. Render custom forms with a token from `csrf issue`. In each POST handler, call `csrf verify [dict getdef $request input body csrf {}]` before changing state. The standalone host also verifies form POSTs before dispatch.
 
 An application can opt into `accounts_enabled` and `payments_enabled`, register widget providers, supply OpenAPI operations and declare required permissions per action. The host binds each provider's manifest-declared handler command for the current user. The `capabilities` dictionary selects additional operations per route. A `record` declaration names the table, owner, key, encrypted field and purpose. An optional sharing table authorizes other readers. A `billing` declaration relates an app record and buyer to their provider checkout. Routes request only the operations they use.
 
