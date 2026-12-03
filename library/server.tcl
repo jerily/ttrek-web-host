@@ -62,7 +62,7 @@ proc ::ttrek::web::host::configuration {app {file {}}} {
     dict set config groups [dict getdef $sections groups {}]
     set mode local
     if {[dict getdef $app payments_enabled false]} {
-        package require ttrek-web-payments 0.1.15
+        package require ttrek-web-payments 0.1.17
         set config [dict merge $config [::ttrek::web::payments::stripe_keys [dict get $config stripe_publishable_key] [dict get $config stripe_secret_key]]]
         set mode [dict get $config mode]
     }
@@ -73,7 +73,7 @@ proc ::ttrek::web::host::configuration {app {file {}}} {
     dict set config local $local
     dict set config data_directory [file normalize [dict get $config data_directory]]
     if {[dict getdef $app accounts_enabled false]} {
-        package require ttrek-web-user 2.0.4
+        package require ttrek-web-user 2.0.7
         ::ttrek::web::user::access_config [dict get $config groups] [dict getdef $app permissions {}]
     }
     return $config
@@ -254,7 +254,7 @@ proc ::ttrek::web::host::open_accounts {siteVar config initialize bundle} {
 # Mount application-owned copy and merge overrides for package-owned pages.
 proc ::ttrek::web::host::open_catalog {siteVar initialize packages} {
     upvar 1 $siteVar site
-    package require ttrek-web-i18n 0.1.5
+    package require ttrek-web-i18n 0.1.6
     set app [dict get $site app]
     set db [dict get $site db]
     set auth [dict get $site auth]
@@ -328,8 +328,8 @@ proc ::ttrek::web::host::read_templates {directory {prefix {}}} {
 # Open account, database and application services before installing routes.
 proc ::ttrek::web::host::open_site {app config initialize} {
     variable widgetLimit
-    package require ttrek-web-user 2.0.4
-    package require ttrek-web-widgets 0.1.5
+    package require ttrek-web-user 2.0.7
+    package require ttrek-web-widgets 0.1.6
     package require tpathexp 1.2
     package require topenapi 0.2.0
     variable interp_defaults
@@ -339,7 +339,7 @@ proc ::ttrek::web::host::open_site {app config initialize} {
     set accounts [dict getdef $app accounts_enabled false]
     set payments [dict getdef $app payments_enabled false]
     if {$payments && !$accounts} {error "The payments mount requires accounts."}
-    if {$payments} {package require ttrek-web-payments 0.1.15}
+    if {$payments} {package require ttrek-web-payments 0.1.17}
     set options [database_options $app $config $initialize]
     set dialect [dict get $options db_dialect]
     if {$accounts} {
@@ -470,10 +470,25 @@ proc ::ttrek::web::host::worker {open config} {variable site [{*}$open $config f
 
 proc ::ttrek::web::host::dispatch_request {site request context} {
     set router [dict get $site router]
-    if {[dict exists $site catalog_mount]} {
-        set context [dict merge $context [::ttrek::web::i18n::request_context [dict get $site catalog_mount] $request [dict getdef $site prefs {}]]]
+    if {![dict exists $site catalog_mount]} {
+        return [::ttrek::web::user::with_request [dict get $request method] [list $router dispatch $request $context]]
     }
-    return [::ttrek::web::user::with_request [dict get $request method] [list $router dispatch $request $context]]
+    set mount [dict get $site catalog_mount]
+    set context [dict merge $context [::ttrek::web::i18n::request_context $mount $request [dict getdef $site prefs {}]]]
+    ::ttrek::web::user::with_request [dict get $request method] {
+        try {
+            set context [::ttrek::web::i18n::page_context $mount $request $context]
+            set response [$router dispatch $request $context]
+            if {[dict exists $context i18n_placements]} {
+                set response [::ttrek::web::i18n::page_result [dict get $context i18n_placements] $response]
+            }
+            return $response
+        } trap {WEB I18N 403} {message} {
+            return [::ttrek::web::core::response 403 $message text/plain]
+        } finally {
+            if {[dict exists $context i18n_placements]} {[dict get $context i18n_placements] destroy}
+        }
+    }
 }
 
 proc ::ttrek::web::host::respond {context request} {

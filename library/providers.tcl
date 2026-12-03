@@ -243,7 +243,7 @@ proc ::ttrek::web::host::run_job {site} {
 proc ::ttrek::web::host::dispatch {site action request context params} {
     try {
         handle $site $action $request $context $params
-    } trap {WEB CORE} {} - trap {WEB USER} {} - trap {WEB FILES} {} - trap {WEB PAYMENTS} {} - trap {TTREK DATA} {message opts} {
+    } trap {WEB CORE} {message opts} - trap {WEB USER} {message opts} - trap {WEB FILES} {message opts} - trap {WEB PAYMENTS} {message opts} - trap {TTREK DATA} {message opts} {
         set status [lindex [dict get $opts -errorcode] 2]
         ::ttrek::web::core::response $status [::ttrek::web::i18n::error_text ttrek-web-host $context $message $opts] text/plain
     } trap TOPENAPI {} {::ttrek::web::core::response 400 [::ttrek::web::i18n::display_message ttrek-web-host $context {Invalid request.}] text/plain} \
@@ -314,6 +314,7 @@ proc ::ttrek::web::host::handle {site action request context params} {
     }
     set commands [bindings $site $user $grants $capabilities [dict getdef $params id {}] $write $request $context]
     ::ttrek::web::adapters::bind_http commands $auth $request $context
+    if {[dict exists $context layout_fields]} {dict set site runtime layoutFields [dict get $context layout_fields]}
     set input [dict create action $action path [dict get $request path] method $method csrf $csrf input [dict create body $form]]
     set transactions [expr {$action in [dict getdef $app scoped_transactions {}] ? "scoped" : "request"}]
     set prefs {}

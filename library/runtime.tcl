@@ -144,6 +144,7 @@ proc ::ttrek::web::host::run {runtime handler request params user {db {}} {write
         ::ttrek::web::adapters::bind_request $child [list $invocation call persist] $aliases $request $user
         set command [list ::ttrek::web::adapters::invoke_page $child [dict get $runtime templates] \
             [dict getdef $runtime pageProviders {}] $handler $request $params $user]
+        if {[dict exists $runtime layoutFields]} {lappend command false [dict get $runtime layoutFields]}
         ::ttrek::web::adapters::with_request {
             if {$write && $transactions eq "request"} {
                 return [::tpersist::db_transaction $db {

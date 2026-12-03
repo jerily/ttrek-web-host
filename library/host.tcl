@@ -1,8 +1,8 @@
-package require -exact ttrek-web-host::manifest 0.1.18
-package require ttrek-web-i18n 0.1.5
+package require -exact ttrek-web-host::manifest 0.1.19
+package require ttrek-web-i18n 0.1.6
 package require Tcl 9.1
-package require ttrek-web-adapters 0.1.18
-package require ttrek-web-core 0.2.11
+package require ttrek-web-adapters 0.1.19
+package require ttrek-web-core 0.2.12
 package require tpersist 0.1.13
 
 namespace eval ::ttrek::web::host {
@@ -11,4 +11,4 @@ namespace eval ::ttrek::web::host {
     }
     unset module
 }
-package provide ttrek-web-host 0.1.18
+package provide ttrek-web-host 0.1.19
