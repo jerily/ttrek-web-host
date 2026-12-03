@@ -1,5 +1,24 @@
 namespace eval ::ttrek::web::host {variable widgetLimit 100}
 
+# Raw router dispatch is also a public entry point for standalone launchers.
+# Scope the catalog around the whole native dispatch, including middleware.
+oo::class create ::ttrek::web::host::RevisionRouter {
+    variable router version
+    constructor {pin} {
+        set router [::tpathexp::router]
+        set version $pin
+    }
+    destructor {$router destroy}
+    method unknown {operation args} {
+        if {$operation in {dispatch lambda}} {
+            return [::ttrek::web::components::with_version $version [list $router $operation {*}$args]]
+        }
+        set result [$router $operation {*}$args]
+        if {$result eq $router} {return [self]}
+        return $result
+    }
+}
+
 namespace eval ::ttrek::web::host {
     variable interp_defaults {
         safe_interp_command_limit 500000
@@ -50,6 +69,7 @@ proc ::ttrek::web::host::initialize {modules templates args} {
         }
         foreach table [dict get $document tables] {dict set tables [dict get $table name] $table}
     }
+    dict set templates page-assets.jinja [dict get [::ttrek::web::core::widget_templates] page-assets.jinja]
     set runtime [dict create source [join $sources \n] templates $templates tables $tables]
     if {[dict exists $objects ttrek_preset_receipts]} {dict set runtime receiptNameDeclared true}
     return $runtime
@@ -136,7 +156,9 @@ proc ::ttrek::web::host::run_layout {runtime db provider request params user bin
         set invocation [Invocation new {} $broker false request]
         ::ttrek::web::adapters::bind_persist $child [list $invocation call persist]
         ::ttrek::web::adapters::install_aliases $child $bindings
-        ::ttrek::web::adapters::invoke_page $child {} {} $provider $request $params $user true
+        ::ttrek::web::components::with_version [dict getdef $runtime componentVersion {}] {
+            ::ttrek::web::adapters::invoke_page $child {} {} $provider $request $params $user true {} [dict getdef $runtime assetBundles {}]
+        }
     } finally {
         interp delete $child
         if {[info exists invocation]} {$invocation destroy}
@@ -159,8 +181,11 @@ proc ::ttrek::web::host::run {runtime handler request params user {db {}} {write
         foreach name [dict keys [dict remove $bindings -route-packages]] {dict set aliases $name [list $invocation call $name]}
         ::ttrek::web::adapters::bind_request $child [list $invocation call persist] $aliases $request $user
         set command [list ::ttrek::web::adapters::invoke_page $child [dict get $runtime templates] \
-            [dict getdef $runtime pageProviders {}] $handler $request $params $user]
-        if {[dict exists $runtime layoutFields]} {lappend command false [dict get $runtime layoutFields]}
+            [dict getdef $runtime pageProviders {}] $handler $request $params $user false \
+            [dict getdef $runtime layoutFields {}] [dict getdef $runtime assetBundles {}]]
+        if {[dict getdef $runtime componentVersion {}] ne {}} {
+            set command [list ::ttrek::web::components::with_version [dict get $runtime componentVersion] $command]
+        }
         ::ttrek::web::adapters::with_request {
             if {$write && $transactions eq "request"} {
                 return [::tpersist::db_transaction $db {

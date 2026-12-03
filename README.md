@@ -15,7 +15,7 @@ proc ::app::home {request params user} {
 Declare `tpersist-sqlite` in the application's `ttrek.json` for this example. The trusted launcher declares the modules and routes. This example can run without accounts, payment keys, or a schema.
 
 ```tcl
-package require ttrek-web-host 0.1.20
+package require ttrek-web-host 0.1.21
 set root [file dirname [file normalize [info script]]]
 set app [dict create package cards root $root modules cards database cards.sqlite3 \
     public home routes {GET / home} handler ::app::home]
@@ -94,6 +94,12 @@ Point the launcher's `root` at the unpacked revision, including `app.json`, `sql
 For setup, enable accounts, bind the POST form's OpenAPI operation, and authorize its declared `access.permission` in the launcher. Submit the session's CSRF token under `csrf`. On an authenticated same-origin POST in request transaction mode, call `pack apply preset` for application scope or `pack apply preset organization` for organization scope. The launcher checks the declared route permission and current organization membership. The apply transaction inserts the selected records and writes the result in its private `ttrek_preset_receipts` table. Retrying returns the recorded receipt. [Data declaration and handler examples](https://github.com/jerily/ttrek.ai/blob/main/docs/data-packs.md)
 
 Preset application supports SQLite and PostgreSQL. MySQL sites can list presets, preview their rows and read reference data offline. On MySQL, `pack apply` returns an error before executing any database commands.
+
+## Browser bundles
+
+In `app.json`, add `"assetBundles": ["markdown-editor"]` to use the editor from a standalone application. Mounted packages contribute their own requirements. A safe handler can call `asset use markdown-editor` before rendering an editing page. Add `{% include "page-assets.jinja" %}` to its master’s head. The host serves the catalog's prebuilt files at `/_ttrek/components/`.
+
+Downloaded revisions can pin a catalog release through an exact `ttrek-web-components` dependency in `ttrek.json`. Each site's router resolves and serves files from that release.
 
 ## Bundled catalog images
 

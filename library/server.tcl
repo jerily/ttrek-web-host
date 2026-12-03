@@ -24,6 +24,7 @@ proc ::ttrek::web::host::app_runtime {app templates} {
         if {[dict exists $app mode_guard]} {dict unset runtime tables [lindex [dict get $app mode_guard] 0]}
         set definitions($key) $runtime
     }
+    set templates [dict merge $templates [dict get $definitions($key) templates]]
     return [dict replace $definitions($key) templates $templates]
 }
 
@@ -98,9 +99,11 @@ proc ::ttrek::web::host::composition {manifest overrides} {
     if {$type ne "L"} {error "Expected a list of mounts"}
     set entries {}
     set settings {}
+    set packages {}
     foreach item $items {
         set fields [::ttrek::web::core::fields $item {package S prefix S} {id S settings M}]
         set package [lindex [dict get $fields package] 1]
+        lappend packages $package
         set entry [dict create package $package prefix [lindex [dict get $fields prefix] 1]]
         if {[dict exists $fields id]} {
             set id [lindex [dict get $fields id] 1]
@@ -122,16 +125,28 @@ proc ::ttrek::web::host::composition {manifest overrides} {
         lappend entries $entry
     }
     if {[dict size $overrides]} {error "Unknown mount section: [lindex [dict keys $overrides] 0]"}
-    return [dict create mount_entries $entries mount_settings $settings layoutContexts [::ttrek::web::adapters::layout_contexts $document]]
+    set version [::ttrek::web::core::component_version [file dirname $manifest]]
+    set bundles [::ttrek::web::components::with_version $version {
+        ::ttrek::web::core::bundle_selection $document $packages
+    }]
+    return [dict create mount_entries $entries mount_settings $settings layoutContexts [::ttrek::web::adapters::layout_contexts $document] \
+        assetBundles $bundles]
 }
 
-# Resolve revision data once when the standalone launcher opens its site.
-proc ::ttrek::web::host::open_packs {siteVar runtimeVar app} {
+# Resolve assets and data declared by a downloaded revision when opening the site.
+proc ::ttrek::web::host::open_revision {siteVar runtimeVar app} {
     upvar 1 $siteVar site $runtimeVar runtime
     set root [dict get $app root]
     set path [file join $root [dict getdef $site config manifest [dict getdef $app mount_manifest app.json]]]
     if {![file isfile $path]} {return}
-    set document [lindex [::tjson::json_to_typed -maxbytes 65536 [::ttrek::web::core::read_text $path]] 1]
+    set tree [::tjson::json_to_typed -maxbytes 65536 [::ttrek::web::core::read_text $path]]
+    set document [lindex $tree 1]
+    if {![dict exists $site config assetBundles]} {
+        set packages [lmap mount [lindex [dict getdef $document mounts {L {}}] 1] {
+            lindex [dict get [lindex $mount 1] package] 1
+        }]
+        dict set site config assetBundles [::ttrek::web::core::bundle_selection $tree $packages]
+    }
     if {![dict exists $document referenceData] && ![dict exists $document presets]} {return}
     set refs [::ttrek::web::packs::node [dict getdef $document referenceData {M {}}] M]
     set presets [::ttrek::web::packs::node [dict getdef $document presets {M {}}] M]
@@ -367,6 +382,12 @@ proc ::ttrek::web::host::read_templates {directory {prefix {}}} {
 
 # Open account, database and application services before installing routes.
 proc ::ttrek::web::host::open_site {app config initialize} {
+    set version [::ttrek::web::core::component_version [dict get $app root]]
+    ::ttrek::web::components::with_version $version [list open_site_version $app $config $initialize $version]
+}
+
+# Keep the catalog bound for native preparation, including custom launcher mounts.
+proc ::ttrek::web::host::open_site_version {app config initialize componentVersion} {
     variable widgetLimit
     package require ttrek-web-user 2.0.7
     package require ttrek-web-widgets 0.1.6
@@ -406,8 +427,9 @@ proc ::ttrek::web::host::open_site {app config initialize} {
     }
     set site [dict create app $app db $db config [dict remove $config stripe_secret_key database account_keys]]
     try {
-        set runtime [dict replace [app_runtime $app {}] interp_limits $limits]
-        open_packs site runtime $app
+        set runtime [app_runtime $app [read_templates [file join $root templates]]]
+        dict set runtime interp_limits $limits
+        open_revision site runtime $app
         if {$accounts} {
             if {[dict exists $config account_keys]} {
                 set bundle [dict get $config account_keys]
@@ -422,9 +444,19 @@ proc ::ttrek::web::host::open_site {app config initialize} {
             } else {apply_schemas $db $paths}
         }
         install_guard site $app $config $initialize
-        set router [::tpathexp::router]
+        if {$componentVersion ne {}} {
+            set router [RevisionRouter new $componentVersion]
+        } else {
+            set router [::tpathexp::router]
+        }
         dict set site router $router
-        set templates [read_templates [file join $root templates]]
+        set templates [dict get $runtime templates]
+        set bundles [dict getdef $site config assetBundles {}]
+        if {[llength $bundles]} {
+            ::ttrek::web::core::install_component_routes $router
+            dict set runtime assetBundles $bundles
+            dict set runtime componentVersion $componentVersion
+        }
         set providers [dict getdef $config layoutContexts {}]
         if {[dict size $providers] && [dict exists $app widgets]} {
             set templates [dict merge $templates [::ttrek::web::widgets::presentation_templates]]
