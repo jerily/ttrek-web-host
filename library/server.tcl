@@ -126,8 +126,8 @@ proc ::ttrek::web::host::composition {manifest overrides} {
         lappend entries $entry
     }
     if {[dict size $overrides]} {error "Unknown mount section: [lindex [dict keys $overrides] 0]"}
-    set version [::ttrek::web::core::component_version [file dirname $manifest]]
-    set bundles [::ttrek::web::components::with_version $version {
+    set context [component_context [file dirname $manifest]]
+    set bundles [with_components $context {
         ::ttrek::web::core::bundle_selection $document $packages
     }]
     return [dict create mount_entries $entries mount_settings $settings layoutContexts [::ttrek::web::adapters::layout_contexts $document] \
@@ -381,14 +381,26 @@ proc ::ttrek::web::host::read_templates {directory {prefix {}}} {
     return $templates
 }
 
+# Bind each router to the assets included with its own app download.
+proc ::ttrek::web::host::component_context {appRoot} {
+    set directory [file join [file normalize $appRoot] ttrek-export components]
+    if {![file isdirectory $directory]} {set directory {}}
+    list $directory [::ttrek::web::core::component_version $appRoot]
+}
+
+proc ::ttrek::web::host::with_components {context script} {
+    lassign $context directory version
+    tailcall ::ttrek::web::components::with_root $directory [list ::ttrek::web::components::with_version $version $script]
+}
+
 # Open account, database and application services before installing routes.
 proc ::ttrek::web::host::open_site {app config initialize} {
-    set version [::ttrek::web::core::component_version [dict get $app root]]
-    ::ttrek::web::components::with_version $version [list open_site_version $app $config $initialize $version]
+    set context [component_context [dict get $app root]]
+    with_components $context [list open_site_version $app $config $initialize $context]
 }
 
 # Keep the catalog bound for native preparation, including custom launcher mounts.
-proc ::ttrek::web::host::open_site_version {app config initialize componentVersion} {
+proc ::ttrek::web::host::open_site_version {app config initialize componentContext} {
     variable widgetLimit
     package require ttrek-web-user 2.0.7
     package require ttrek-web-widgets 0.1.7
@@ -445,17 +457,13 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentVersi
             } else {apply_schemas $db $paths}
         }
         install_guard site $app $config $initialize
-        if {$componentVersion ne {}} {
-            set router [RevisionRouter new $componentVersion]
-        } else {
-            set router [::tpathexp::router]
-        }
+        set router [RevisionRouter new $componentContext]
         dict set site router $router
         set templates [dict get $runtime templates]
         set bundles [dict getdef $site config assetBundles {}]
         ::ttrek::web::core::install_component_routes $router
         dict set runtime assetBundles $bundles
-        dict set runtime componentVersion $componentVersion
+        dict set runtime componentContext $componentContext
         set providers [dict getdef $config layoutContexts {}]
         if {[dict size $providers]} {
             set templates [dict merge $templates [::ttrek::web::widgets::presentation_templates]]

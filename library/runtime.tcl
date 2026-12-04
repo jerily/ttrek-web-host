@@ -3,15 +3,15 @@ namespace eval ::ttrek::web::host {variable widgetLimit 100}
 # Raw router dispatch is also a public entry point for standalone launchers.
 # Scope the catalog around the whole native dispatch, including middleware.
 oo::class create ::ttrek::web::host::RevisionRouter {
-    variable router version
-    constructor {pin} {
+    variable router componentContext
+    constructor {context} {
         set router [::tpathexp::router]
-        set version $pin
+        set componentContext $context
     }
     destructor {$router destroy}
     method unknown {operation args} {
         if {$operation in {dispatch lambda}} {
-            return [::ttrek::web::components::with_version $version [list $router $operation {*}$args]]
+            return [::ttrek::web::host::with_components $componentContext [list $router $operation {*}$args]]
         }
         set result [$router $operation {*}$args]
         if {$result eq $router} {return [self]}
@@ -156,7 +156,7 @@ proc ::ttrek::web::host::run_layout {runtime db provider request params user bin
         set invocation [Invocation new {} $broker false request]
         ::ttrek::web::adapters::bind_persist $child [list $invocation call persist]
         ::ttrek::web::adapters::install_aliases $child $bindings
-        ::ttrek::web::components::with_version [dict getdef $runtime componentVersion {}] {
+        ::ttrek::web::host::with_components [dict getdef $runtime componentContext {}] {
             ::ttrek::web::adapters::invoke_page $child {} {} $provider $request $params $user true {} [dict getdef $runtime assetBundles {}]
         }
     } finally {
@@ -183,8 +183,8 @@ proc ::ttrek::web::host::run {runtime handler request params user {db {}} {write
         set command [list ::ttrek::web::adapters::invoke_page $child [dict get $runtime templates] \
             [dict getdef $runtime pageProviders {}] $handler $request $params $user false \
             [dict getdef $runtime layoutFields {}] [dict getdef $runtime assetBundles {}]]
-        if {[dict getdef $runtime componentVersion {}] ne {}} {
-            set command [list ::ttrek::web::components::with_version [dict get $runtime componentVersion] $command]
+        if {[dict getdef $runtime componentContext {}] ne {}} {
+            set command [list ::ttrek::web::host::with_components [dict get $runtime componentContext] $command]
         }
         ::ttrek::web::adapters::with_request {
             if {$write && $transactions eq "request"} {
