@@ -62,6 +62,7 @@ proc ::ttrek::web::host::initialize {modules templates args} {
         set document [::tpersist::db_read_schema $path]
         foreach object [concat [dict get $document tables] [dict get $document indexes]] {
             set name [string tolower [dict get $object name]]
+            if {$name eq "ttrek_support_id_sequences"} {error "Reserved host schema name: $name"}
             if {[dict exists $objects $name] && [dict get $objects $name] ne $path} {
                 error "Duplicate app schema object '$name' in [dict get $objects $name] and $path"
             }
@@ -174,7 +175,7 @@ proc ::ttrek::web::host::run {runtime handler request params user {db {}} {write
         if {$write && $db ne {}} {
             dict set bindings atomic [list ::ttrek::web::host::atomic $child $db $lock]
         }
-        set prefix [list ::ttrek::web::host::persist $db [dict get $runtime tables]]
+        set prefix [list ::ttrek::web::host::request_data $db $runtime]
         set invocation [Invocation new $bindings $prefix $write $transactions]
         set aliases {}
         if {[dict exists $bindings -route-packages]} {dict set aliases -route-packages [dict get $bindings -route-packages]}

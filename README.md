@@ -65,6 +65,8 @@ The account mount selects the matching session adapter. Account sessions and bil
 
 `initialize modulePaths templates ?schemaPath ...?` reads the app modules and declared table definitions once. `run runtime handler request params user ?db? ?write? ?bindings? ?lockStatement? ?transactionMode? ?finishPrefix?` creates a safe child in the caller's Tcl process, installs the adapters and execution limits, loads the module definitions, checks the three required arguments, and binds the capabilities for this invocation. An optional trusted finish prefix converts the result before a request transaction commits. The host deletes the child on completion. Supply binding names and trusted command prefixes from the launcher.
 
+The standalone host provisions the core support ID table and uses the app package name as its sequence scope. An embedding launcher that builds runtimes with `initialize` can set `appScope` on each runtime to distinguish applications sharing a database. Initialize that database with `::ttrek::web::support_ids::initdb $db` before invoking writable handlers.
+
 The standalone router builds the handler's request with `method`, `path`, `action`, `csrf` and `input body`. Raw cookies, server configuration and DB handles stay in the parent. `respond`, `respond_json`, `redirect` and `render` produce the HTTP result. The host authorizes and resolves returned widget plans through the registry.
 
 ### Embedding callbacks

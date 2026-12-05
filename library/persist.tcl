@@ -152,6 +152,15 @@ proc ::ttrek::web::host::statement {tables write query} {
     return $query
 }
 
+# Request commands share the invocation's write gate, including scoped atomic blocks.
+proc ::ttrek::web::host::request_data {db runtime write operation args} {
+    if {$operation eq "support_id"} {
+        if {!$write || $db eq {}} {fail 403 "Support IDs require a writable invocation"}
+        return [::ttrek::web::support_ids::allocate $db [dict getdef $runtime appScope {}] {} {*}$args]
+    }
+    tailcall persist $db [dict get $runtime tables] $write $operation {*}$args
+}
+
 proc ::ttrek::web::host::persist {db tables write operation args} {
     if {$db eq {}} {fail 403 "No database bound to this invocation"}
     set callbacks [dict create db_dialect [list ::tpersist::db_dialect $db] \

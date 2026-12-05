@@ -11,6 +11,7 @@ proc ::ttrek::web::host::schema_paths {app} {
 
 proc ::ttrek::web::host::apply_schemas {db paths} {
     foreach path $paths {::tpersist::db_apply_schema $db $path -additive true}
+    ::ttrek::web::support_ids::initdb $db
 }
 
 proc ::ttrek::web::host::app_runtime {app templates} {
@@ -26,7 +27,7 @@ proc ::ttrek::web::host::app_runtime {app templates} {
     }
     set templates [dict merge $templates [dict get $definitions($key) templates]]
     dict set templates icons.jinja [::ttrek::web::components::icon_template]
-    return [dict replace $definitions($key) templates $templates]
+    return [dict replace $definitions($key) templates $templates appScope [dict get $app package]]
 }
 
 # Load site and declared service sections using the trusted launcher defaults.
@@ -452,7 +453,7 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentConte
             if {$accounts} {::ttrek::web::user::initdb $db [dict create db_dialect $dialect]}
             if {$payments} {::ttrek::web::payments::initdb $db}
             set paths [schema_paths $app]
-            if {[llength $paths] > 1 && $dialect in {sqlite postgresql}} {
+            if {$dialect in {sqlite postgresql}} {
                 ::tpersist::db_transaction $db {apply_schemas $db $paths}
             } else {apply_schemas $db $paths}
         }

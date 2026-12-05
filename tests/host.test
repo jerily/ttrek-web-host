@@ -1,5 +1,5 @@
 package require tcltest
-package require -exact ttrek-web-host 0.2.1
+package require -exact ttrek-web-host 0.2.2
 namespace import ::tcltest::test
 
 # A second standalone application with a public route, no account or payment mounts.
@@ -42,6 +42,8 @@ file mkdir [file join $root library]
                 return $titles
             }
             catalog {persist db_tables}
+            support {support_id properties -prefix P -short}
+            private-counter {persist db_execute [persist db_select ttrek_support_id_sequences]}
             disallowed {persist db_execute [persist db_select other_app]}
             write {persist db_execute [persist db_values [persist db_insert cards] {title write}]}
         }
@@ -62,6 +64,14 @@ set runtime [dict get $site runtime]
 proc exercise {name {write false}} {
     ::ttrek::web::host::run $::runtime ::app::exercise $name {} {} $::db $write
 }
+
+test support-id {allocation follows the write scope and keeps counters private} -body {
+    set other [dict replace $runtime appScope another-app]
+    list [catch {exercise support}] [exercise support true] \
+        [catch {::ttrek::web::host::run $runtime ::app::exercise support {} {} $db true {} {} scoped}] \
+        [::ttrek::web::host::run $other ::app::exercise support {} {} $db true] \
+        [catch {exercise private-counter true}] [exercise support true]
+} -result {1 P-1000 1 P-1000 1 P-1001}
 
 test public-app {ordinary router dispatch executes a safe handler with a 100-row page} -body {
     for {set i 0} {$i < 101} {incr i} {exercise write true}
