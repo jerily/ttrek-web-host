@@ -77,7 +77,7 @@ proc ::ttrek::web::host::configuration {app {file {}}} {
     dict set config groups [dict getdef $sections groups {}]
     set mode local
     if {[dict getdef $app payments_enabled false]} {
-        package require ttrek-web-payments 0.1.17
+        package require ttrek-web-payments 0.1.27
         set config [dict merge $config [::ttrek::web::payments::stripe_keys [dict get $config stripe_publishable_key] [dict get $config stripe_secret_key]]]
         set mode [dict get $config mode]
     }
@@ -414,7 +414,7 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentConte
     set accounts [dict getdef $app accounts_enabled false]
     set payments [dict getdef $app payments_enabled false]
     if {$payments && !$accounts} {error "The payments mount requires accounts."}
-    if {$payments} {package require ttrek-web-payments 0.1.17}
+    if {$payments} {package require ttrek-web-payments 0.1.27}
     set options [database_options $app $config $initialize]
     set dialect [dict get $options db_dialect]
     if {$accounts} {

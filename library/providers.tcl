@@ -73,8 +73,11 @@ proc ::ttrek::web::host::review_tag {store purpose uid terms} {
 }
 
 proc ::ttrek::web::host::payment_call {service uid allowed checkout operation args} {
+    if {$operation in {catalog saved_cards billing_summary checkout_details group_status} && $uid ne {}} {
+        return [::ttrek::web::payments::read_account $service $uid $operation {*}$args]
+    }
     if {$operation ni $allowed} {fail 403 "Payment operation unavailable."}
-    if {$operation ni {order_checkout create_offer} && ($checkout eq {} || [lindex $args 0] ne $checkout)} {fail 404 "Checkout not found."}
+    if {$operation ni {order_checkout offer_checkout setup_checkout create_offer} && ($checkout eq {} || [lindex $args 0] ne $checkout)} {fail 404 "Checkout not found."}
     switch -- $operation {
         submit - close_checkout {if {[llength $args] != 1} {fail 422 "Expected one checkout ID."}}
         payment_status {
@@ -141,8 +144,8 @@ proc ::ttrek::web::host::bindings {site user grants capabilities id write {reque
             set checkout [dict getdef $record [dict get $billing checkout] {}]
         }
         set backend [list ::ttrek::web::host::payment_call [dict get $site payments] $uid]
-        set access [expr {$write && $uid ne {}}]
-        if {$access && [::ttrek::web::user::permission_granted $grants payments.publish] && "create_offer" in $capabilities} {set access catalog_admin}
+        set access [expr {$uid eq {} ? false : ($write ? true : "account_read")}]
+        if {$write && $uid ne {} && [::ttrek::web::user::permission_granted $grants payments.publish] && "create_offer" in $capabilities} {set access catalog_admin}
         if {$write && $uid ne {}} {
             set actions [lsearch -all -inline -regexp $capabilities {^checkout_(submit|recover)$}]
             set access [dict create access $access checkout_actions $actions]

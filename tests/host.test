@@ -1,5 +1,5 @@
 package require tcltest
-package require -exact ttrek-web-host 0.2.2
+package require -exact ttrek-web-host 0.2.3
 namespace import ::tcltest::test
 
 # A second standalone application with a public route, no account or payment mounts.
@@ -295,6 +295,28 @@ test fulltext-columns {search fields and ordinary columns have distinct validati
     }
     set errors
 } -result [lrepeat 4 {TTREK DATA 400}]
+
+test checkout-capabilities {standalone reservations require a grant and submission binds the buyer's checkout} -setup {
+    proc standalone_payment_fixture {op buyer args} {
+        if {$op in {setup_checkout offer_checkout}} {return [dict create id $::fixtureCheckout]}
+        return [list $op $buyer {*}$args]
+    }
+    set fixtureCheckout checkout_000000000000000000000000001
+    set card bill_000000000000000000000000001
+    set actions {offer_checkout setup_checkout checkout_submit}
+    set backend [list ::ttrek::web::host::payment_call standalone_payment_fixture member $actions]
+    package require ttrek-web-payments::handler
+    set reserve [list ::ttrek::web::payments::safe_interp_payments /billing {expr true} true [list {*}$backend {}]]
+    set submit [list ::ttrek::web::payments::safe_interp_payments /billing {expr true} \
+        {access true checkout_actions checkout_submit} [list {*}$backend $fixtureCheckout]]
+} -body {
+    set offer [{*}$reserve offer_checkout monthly]
+    set setup [{*}$reserve setup_checkout]
+    catch {{*}$reserve checkout_submit $fixtureCheckout $card} message missing
+    catch {{*}$submit checkout_submit checkout_000000000000000000000000002 $card} message other
+    list [dict get $offer id] [dict get $setup checkout_url] [{*}$submit checkout_submit $fixtureCheckout $card] \
+        [lindex [dict get $missing -errorcode] end] [lindex [dict get $other -errorcode] end]
+} -cleanup {rename standalone_payment_fixture {}} -result {checkout_000000000000000000000000001 /billing/orders/checkout_000000000000000000000000001 {submit member checkout_000000000000000000000000001 bill_000000000000000000000000001} 403 404}
 
 test isolation {request state and write capabilities are invocation-local} -body {
     list [exercise isolation true] [exercise isolation]
