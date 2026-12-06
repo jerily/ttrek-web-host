@@ -158,6 +158,9 @@ proc ::ttrek::web::host::open_revision {siteVar runtimeVar app} {
         }]
         dict set site config assetBundles [::ttrek::web::core::bundle_selection $tree $packages]
     }
+    if {[dict exists $document paymentSettled]} {
+        dict set site paymentSettled [::ttrek::web::packs::node [dict get $document paymentSettled] S]
+    }
     if {![dict exists $document referenceData] && ![dict exists $document presets]} {return}
     set refs [::ttrek::web::packs::node [dict getdef $document referenceData {M {}}] M]
     set presets [::ttrek::web::packs::node [dict getdef $document presets {M {}}] M]
@@ -345,6 +348,14 @@ proc ::ttrek::web::host::open_catalog {siteVar initialize packages} {
     dict set site elements [dict merge [dict get $site elements] [::ttrek::web::widgets::catalog {ttrek-web-i18n}]]
 }
 
+proc ::ttrek::web::host::settle_payment {runtime db handler uid checkout} {
+    set result [run $runtime $handler {method POST} [dict create checkout_id $checkout status succeeded] [dict create id $uid] $db true]
+    if {([dict exists $result statusCode] && [dict get $result statusCode] >= 400) ||
+        ([string is integer -strict [lindex $result 0]] && [lindex $result 0] >= 400)} {
+        error "Application payment settlement failed"
+    }
+}
+
 proc ::ttrek::web::host::open_payments {siteVar config} {
     upvar 1 $siteVar site
     set app [dict get $site app]
@@ -366,7 +377,11 @@ proc ::ttrek::web::host::open_payments {siteVar config} {
         dict set paymentConfig billing_addresses [list ::ttrek::web::address_book::billing_choices $store]
     }
     dict set paymentConfig title [dict get $app title]
-    dict set site payments [::ttrek::web::payments::prepare_mount -store $store -user [dict get $site auth] \
+    set callbacks {}
+    if {[dict exists $site paymentSettled] && [package vsatisfies [package present ttrek-web-payments] 0.1.33]} {
+        dict set callbacks -payment_settled [list ::ttrek::web::host::settle_payment [dict get $site runtime] [dict get $site db] [dict get $site paymentSettled]]
+    }
+    dict set site payments [::ttrek::web::payments::prepare_mount {*}$callbacks -store $store -user [dict get $site auth] \
         -config $paymentConfig \
         -secret_config [dict filter $config key stripe_secret_key stripe_webhook_secret]]
 }
