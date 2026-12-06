@@ -651,7 +651,7 @@ proc ::ttrek::web::host::startup_message {title site} {
         if {[dict getdef $route expression {}] ne $path} {continue}
         append message "\nTo receive Stripe sandbox events, keep this running in another terminal with STRIPE_SECRET_KEY set to the app's test key.\n"
         append message [format {  STRIPE_API_KEY="$STRIPE_SECRET_KEY" stripe listen --forward-to %s%s} $origin $path]
-        append message "\nIf the listener's signing secret differs from STRIPE_WEBHOOK_SECRET, update the app's setting and restart it."
+        append message "\n" {Use the listener's signing secret for STRIPE_WEBHOOK_SECRET or the INI's [payments] stripe_webhook_secret override. Restart the app if you change it.}
         break
     }
     return $message

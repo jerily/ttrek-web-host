@@ -35,7 +35,8 @@ When a local app has a Stripe sandbox webhook enabled, startup prints the
 `stripe listen` command for its configured origin and webhook path. Keep the
 listener running in a second terminal with the app's test key in
 `STRIPE_SECRET_KEY`. Use the listener's signing secret for the app's
-`STRIPE_WEBHOOK_SECRET` and restart the app if you change that setting.
+`STRIPE_WEBHOOK_SECRET`. A nonempty `[payments] stripe_webhook_secret` in the
+INI takes precedence. Restart the app after changing its signing secret.
 
 ## Account sign-in
 
