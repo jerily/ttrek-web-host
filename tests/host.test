@@ -1,5 +1,5 @@
 package require tcltest
-package require -exact ttrek-web-host 0.2.3
+package require -exact ttrek-web-host 0.2.5
 namespace import ::tcltest::test
 
 # A second standalone application with a public route, no account or payment mounts.
@@ -317,6 +317,14 @@ test checkout-capabilities {standalone reservations require a grant and submissi
     list [dict get $offer id] [dict get $setup checkout_url] [{*}$submit checkout_submit $fixtureCheckout $card] \
         [lindex [dict get $missing -errorcode] end] [lindex [dict get $other -errorcode] end]
 } -cleanup {rename standalone_payment_fixture {}} -result {checkout_000000000000000000000000001 /billing/orders/checkout_000000000000000000000000001 {submit member checkout_000000000000000000000000001 bill_000000000000000000000000001} 403 404}
+
+test saved-card-capability {expiry edits require the route grant and bind to the signed-in buyer} -body {
+    set card bill_000000000000000000000000001
+    set invoke ::ttrek::web::host::payment_call
+    catch {$invoke list buyer {} {} update_card_expiry $card 8 2099} msg denied
+    list [lindex [dict get $denied -errorcode] end] \
+        [$invoke list buyer update_card_expiry {} update_card_expiry $card 8 2099]
+} -result {403 {update_card_expiry buyer bill_000000000000000000000000001 8 2099}}
 
 test isolation {request state and write capabilities are invocation-local} -body {
     list [exercise isolation true] [exercise isolation]

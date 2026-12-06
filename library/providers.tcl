@@ -77,7 +77,7 @@ proc ::ttrek::web::host::payment_call {service uid allowed checkout operation ar
         return [::ttrek::web::payments::read_account $service $uid $operation {*}$args]
     }
     if {$operation ni $allowed} {fail 403 "Payment operation unavailable."}
-    if {$operation ni {order_checkout offer_checkout setup_checkout create_offer} && ($checkout eq {} || [lindex $args 0] ne $checkout)} {fail 404 "Checkout not found."}
+    if {$operation ni {order_checkout offer_checkout setup_checkout create_offer update_card_expiry} && ($checkout eq {} || [lindex $args 0] ne $checkout)} {fail 404 "Checkout not found."}
     switch -- $operation {
         submit - close_checkout {if {[llength $args] != 1} {fail 422 "Expected one checkout ID."}}
         payment_status {
