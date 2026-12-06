@@ -505,7 +505,10 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentConte
             if {!$accounts} {error "The address book requires accounts."}
             if {$initialize} {::ttrek::web::address_book::initdb $db}
             set prefix [dict get $entry prefix]
-            set mount [::ttrek::web::address_book::mount $router -prefix $prefix -user [dict get $site auth]]
+            set settings [service_settings $config ttrek-web-address-book]
+            set options {}
+            if {[dict size $settings]} {set options [list -config $settings]}
+            set mount [::ttrek::web::address_book::mount $router -prefix $prefix -user [dict get $site auth] {*}$options]
             dict set site member_mounts ttrek-web-address-book [dict create prefix $prefix \
                 request_service [list ::ttrek::web::address_book::member $mount]]
         }
