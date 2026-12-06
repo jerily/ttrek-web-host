@@ -351,6 +351,9 @@ proc ::ttrek::web::host::open_payments {siteVar config} {
         dict set paymentConfig layout_context $callback
         set paymentConfig [dict merge $paymentConfig [::ttrek::web::adapters::layout_templates $templates [dict get $app layout] [::ttrek::web::payments::prepare_templates]]]
     }
+    if {[dict exists $site member_mounts ttrek-web-address-book]} {
+        dict set paymentConfig billing_addresses [list ::ttrek::web::address_book::billing_choices $store]
+    }
     dict set paymentConfig title [dict get $app title]
     dict set site payments [::ttrek::web::payments::prepare_mount -store $store -user [dict get $site auth] \
         -config $paymentConfig \
@@ -496,6 +499,16 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentConte
             dict set site assets $action [list $mime [::ttrek::web::core::read_text [file join $root $filename]]]
         }
         if {$accounts} {open_accounts site $config $initialize $bundle}
+        foreach entry [dict getdef $config mount_entries {}] {
+            if {[dict get $entry package] ne "ttrek-web-address-book"} continue
+            package require ttrek-web-address-book
+            if {!$accounts} {error "The address book requires accounts."}
+            if {$initialize} {::ttrek::web::address_book::initdb $db}
+            set prefix [dict get $entry prefix]
+            set mount [::ttrek::web::address_book::mount $router -prefix $prefix -user [dict get $site auth]]
+            dict set site member_mounts ttrek-web-address-book [dict create prefix $prefix \
+                request_service [list ::ttrek::web::address_book::member $mount]]
+        }
         if {$payments} {open_payments site $config}
         open_prefs site $config
         if {[dict exists $app operations]} {
