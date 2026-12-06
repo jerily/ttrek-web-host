@@ -55,6 +55,12 @@ proc ::ttrek::web::host::configuration {app {file {}}} {
             }
             if {![dict exists $sections $section]} {error "Unknown configuration section: $section"}
             set defaults [dict get $sections $section]
+            if {$section eq "user"} {
+                set optional [dict filter $properties key enabled_flows default_flow login_after_email_verification \
+                    registration_captcha registration_honeypot captcha_ttl captcha_length captcha_letters login_captcha_after login_captcha_window \
+                    google_client_id google_redirect_uri google_client_secret]
+                set defaults [dict merge $optional $defaults]
+            }
             if {$section in {groups database}} {
                 if {$section eq "database" && [dict exists $properties dialect] &&
                     [dict get $properties dialect] ne [dict get $defaults dialect]} {
@@ -88,7 +94,7 @@ proc ::ttrek::web::host::configuration {app {file {}}} {
     dict set config local $local
     dict set config data_directory [file normalize [dict get $config data_directory]]
     if {[dict getdef $app accounts_enabled false]} {
-        package require ttrek-web-user 2.0.7
+        package require ttrek-web-user 2.1.0
         ::ttrek::web::user::access_config [dict get $config groups] [dict getdef $app permissions {}]
     }
     return $config
@@ -291,13 +297,14 @@ proc ::ttrek::web::host::open_accounts {siteVar config initialize bundle} {
         set policy [dict merge $policy {require_https_origin false secure_cookies false
             require_email_delivery false show_verification_codes true}]
     }
+    set policy [dict merge $policy [dict filter $config key registration_honeypot registration_captcha captcha_ttl captcha_length captcha_letters login_captcha_after login_captcha_window]]
     set store [::ttrek::web::user::create -connection $db -config $policy]
     dict set site store $store
     if {$initialize} {::ttrek::web::user::sync_access $store [dict get $config groups] [dict getdef $app permissions {}]}
     set users [dict create account_home [dict get $app account_home] origin [dict get $config origin] title [dict get $app title] issuer [dict get $app title] \
         master_template [dict get $templates [dict get $app layout]] email_from [dict get $config email_from] \
         email_region [dict get $config email_region] email_enabled [expr {[dict get $config email_from] ne {}}]]
-    set users [dict merge [dict filter $config key email_login_enabled login_after_email_verification] \
+    set users [dict merge [dict filter $config key enabled_flows default_flow login_after_email_verification google_client_id google_redirect_uri] \
         $users [service_settings $config ttrek-web-user]]
     set options {}
     set callback [layout_callback $site [dict get $app layout]]
@@ -305,7 +312,8 @@ proc ::ttrek::web::host::open_accounts {siteVar config initialize bundle} {
         dict set options -layout-context $callback
         set users [dict merge $users [::ttrek::web::adapters::layout_templates $templates [dict get $app layout] [::ttrek::web::user::prepare_templates]]]
     }
-    dict set site auth [::ttrek::web::user::mount $router -store $store -config $users {*}$options]
+    dict set site auth [::ttrek::web::user::mount $router -store $store -config $users \
+        -secret_config [dict filter $config key google_client_secret] {*}$options]
 }
 
 # Mount application-owned copy and merge overrides for package-owned pages.
@@ -406,7 +414,7 @@ proc ::ttrek::web::host::open_site {app config initialize} {
 # Keep the catalog bound for native preparation, including custom launcher mounts.
 proc ::ttrek::web::host::open_site_version {app config initialize componentContext} {
     variable widgetLimit
-    package require ttrek-web-user 2.0.7
+    package require ttrek-web-user 2.1.0
     package require ttrek-web-widgets 0.1.7
     package require tpathexp 1.2
     package require topenapi 0.2.0
@@ -442,7 +450,7 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentConte
         if {$dialect ne "sqlite"} {error "Could not open the configured $dialect database."}
         return -options $opts $message
     }
-    set site [dict create app $app db $db config [dict remove $config stripe_secret_key database account_keys]]
+    set site [dict create app $app db $db config [dict remove $config stripe_secret_key google_client_secret database account_keys]]
     try {
         set runtime [app_runtime $app [read_templates [file join $root templates]]]
         dict set runtime interp_limits $limits

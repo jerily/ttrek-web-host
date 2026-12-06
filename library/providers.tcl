@@ -131,7 +131,7 @@ proc ::ttrek::web::host::bindings {site user grants capabilities id write {reque
     if {[dict exists $site auth]} {
         set auth [dict get $site auth]
         dict set mounts ttrek-web-user [dict get $auth -prefix]
-        set google [dict getdef $auth -config google_enabled false]
+        set google [::ttrek::web::user::flow_enabled $auth google]
         ::ttrek::web::adapters::bind commands $mounts $mounts ttrek-web-user \
             [dict create google_login [list string is true -strict $google] permissions $grants membership {}]
     }

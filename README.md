@@ -31,6 +31,10 @@ The launcher path must be safe to source in each worker. Its `etc/config.ini` su
 `[site]` options `origin`, `listen_host`, `port`, and `data_directory`. Pass
 `--config file` to override them. Relative data paths resolve against the working directory.
 
+## Account sign-in
+
+Set `enabled_flows` and `default_flow` on the named `ttrek-web-user` mount. A standalone configuration can override them in `[mount@accounts]` when the mount ID is `accounts`. The trusted `[user]` section provides mail delivery and registration policies, including `registration_captcha` and `registration_honeypot` for the email entry form. For a Google client, supply `google_client_id`, `google_redirect_uri` and `google_client_secret` through the launcher's private configuration. The callback URL is the site's exact origin followed by its account prefix and `/google/callback`. [Account mounting guide](https://github.com/jerily/ttrek-web-user/blob/main/MOUNTING.md)
+
 ## Safe interpreter limits
 
 Set any of these properties in the trusted `[site]` section or the configuration dictionary passed to `open_site`. Each handler invocation on that site gets a fresh set of limits. Values must be positive integers.
