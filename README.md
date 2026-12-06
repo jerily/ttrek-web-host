@@ -31,6 +31,12 @@ The launcher path must be safe to source in each worker. Its `etc/config.ini` su
 `[site]` options `origin`, `listen_host`, `port`, and `data_directory`. Pass
 `--config file` to override them. Relative data paths resolve against the working directory.
 
+When a local app has a Stripe sandbox webhook enabled, startup prints the
+`stripe listen` command for its configured origin and webhook path. Keep the
+listener running in a second terminal with the app's test key in
+`STRIPE_SECRET_KEY`. Use the listener's signing secret for the app's
+`STRIPE_WEBHOOK_SECRET` and restart the app if you change that setting.
+
 ## Account sign-in
 
 Set `enabled_flows` and `default_flow` on the named `ttrek-web-user` mount. A standalone configuration can override them in `[mount@accounts]` when the mount ID is `accounts`. The trusted `[user]` section provides mail delivery and registration policies, including `registration_captcha` and `registration_honeypot` for the email entry form. For a Google client, supply `google_client_id`, `google_redirect_uri` and `google_client_secret` through the launcher's private configuration. The callback URL is the site's exact origin followed by its account prefix and `/google/callback`. [Account mounting guide](https://github.com/jerily/ttrek-web-user/blob/main/MOUNTING.md)

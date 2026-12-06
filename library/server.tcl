@@ -637,6 +637,26 @@ proc ::ttrek::web::host::tick {site} {
     variable timer [after 60000 [list ::ttrek::web::host::tick $site]]
 }
 
+proc ::ttrek::web::host::startup_message {title site} {
+    set config [dict get $site config]
+    set origin [dict get $config origin]
+    set message "$title is listening at $origin"
+    if {![dict exists $site payments] || ![dict getdef $config local false] || [dict getdef $config mode {}] ne "test"} {
+        return $message
+    }
+    foreach mount [dict getdef $config mount_entries {}] {
+        if {[dict get $mount package] ne "ttrek-web-payments"} {continue}
+        set path "[string trimright [dict get $mount prefix] /]/webhook"
+        set route [[dict get $site router] match POST $path]
+        if {[dict getdef $route expression {}] ne $path} {continue}
+        append message "\nTo receive Stripe sandbox events, keep this running in another terminal with STRIPE_SECRET_KEY set to the app's test key.\n"
+        append message [format {  STRIPE_API_KEY="$STRIPE_SECRET_KEY" stripe listen --forward-to %s%s} $origin $path]
+        append message "\nIf the listener's signing secret differs from STRIPE_WEBHOOK_SECRET, update the app's setting and restart it."
+        break
+    }
+    return $message
+}
+
 proc ::ttrek::web::host::serve {title bootstrap configure open argv} {
     if {$argv eq {--help}} {puts "$title ?--config file?"; return}
     package require twebserver 1.47.60
@@ -649,7 +669,7 @@ proc ::ttrek::web::host::serve {title bootstrap configure open argv} {
         try {
             ::twebserver::listen_server -http -host [dict get $config listen_host] -num_threads 2 $server [dict get $config port]
             if {[dict exists $master app job] || [dict exists $master maintenance]} {variable timer [after 0 [list ::ttrek::web::host::tick $master]]}
-            puts "$title is listening at [dict get $config origin]"
+            puts [startup_message $title $master]
             flush stdout
             ::twebserver::wait_signal
         } finally {

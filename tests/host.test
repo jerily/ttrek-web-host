@@ -1,5 +1,5 @@
 package require tcltest
-package require -exact ttrek-web-host 0.2.7
+package require -exact ttrek-web-host 0.2.9
 namespace import ::tcltest::test
 
 # A second standalone application with a public route, no account or payment mounts.
@@ -64,6 +64,26 @@ set runtime [dict get $site runtime]
 proc exercise {name {write false}} {
     ::ttrek::web::host::run $::runtime ::app::exercise $name {} {} $::db $write
 }
+
+test stripe-listener-startup {only a mounted local test webhook gets a copyable command with a literal key reference} -body {
+    set router [::tpathexp::router]
+    try {
+        set config [dict create origin http://localhost:8217 local true mode test \
+            mount_entries {{package ttrek-web-payments prefix /pay}}]
+        set local [dict create config $config router $router payments fixture]
+        set plain {Shop is listening at http://localhost:8217}
+        set missing [::ttrek::web::host::startup_message Shop $local]
+        $router add POST /pay/webhook {::ttrek::web::payments::dispatch fixture webhook}
+        set message [::ttrek::web::host::startup_message Shop $local]
+        set command {STRIPE_API_KEY="$STRIPE_SECRET_KEY" stripe listen --forward-to http://localhost:8217/pay/webhook}
+        set matches [list [expr {[string trim [lindex [split $message \n] 2]] eq $command}] [expr {$missing eq $plain}]]
+        foreach other [list [dict remove $local payments] [dict replace $local config [dict replace $config local false]] \
+            [dict replace $local config [dict replace $config mode live]]] {
+            lappend matches [expr {[::ttrek::web::host::startup_message Shop $other] eq $plain}]
+        }
+        set matches
+    } finally {$router destroy}
+} -result {1 1 1 1 1}
 
 test support-id {allocation follows the write scope and keeps counters private} -body {
     set other [dict replace $runtime appScope another-app]
