@@ -83,8 +83,11 @@ proc ::ttrek::web::host::configuration {app {file {}}} {
     dict set config groups [dict getdef $sections groups {}]
     set mode local
     if {[dict getdef $app payments_enabled false]} {
-        package require ttrek-web-payments 0.1.27
+        package require ttrek-web-payments 0.1.31
         set config [dict merge $config [::ttrek::web::payments::stripe_keys [dict get $config stripe_publishable_key] [dict get $config stripe_secret_key]]]
+        if {[dict exists $config stripe_webhook_secret] && [dict get $config stripe_webhook_secret] eq {}} {
+            dict set config stripe_webhook_secret [dict getdef [array get ::env STRIPE_WEBHOOK_SECRET] STRIPE_WEBHOOK_SECRET {}]
+        }
         set mode [dict get $config mode]
     }
     set origin [dict get $config origin]
@@ -365,7 +368,7 @@ proc ::ttrek::web::host::open_payments {siteVar config} {
     dict set paymentConfig title [dict get $app title]
     dict set site payments [::ttrek::web::payments::prepare_mount -store $store -user [dict get $site auth] \
         -config $paymentConfig \
-        -secret_config [dict create stripe_secret_key [dict get $config stripe_secret_key]]]
+        -secret_config [dict filter $config key stripe_secret_key stripe_webhook_secret]]
 }
 
 # A package's internal "layout-page.html.jinja" is local to that mount. Only a
@@ -425,7 +428,7 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentConte
     set accounts [dict getdef $app accounts_enabled false]
     set payments [dict getdef $app payments_enabled false]
     if {$payments && !$accounts} {error "The payments mount requires accounts."}
-    if {$payments} {package require ttrek-web-payments 0.1.27}
+    if {$payments} {package require ttrek-web-payments 0.1.31}
     set options [database_options $app $config $initialize]
     set dialect [dict get $options db_dialect]
     if {$accounts} {
@@ -450,7 +453,7 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentConte
         if {$dialect ne "sqlite"} {error "Could not open the configured $dialect database."}
         return -options $opts $message
     }
-    set site [dict create app $app db $db config [dict remove $config stripe_secret_key google_client_secret database account_keys]]
+    set site [dict create app $app db $db config [dict remove $config stripe_secret_key stripe_webhook_secret google_client_secret database account_keys]]
     try {
         set runtime [app_runtime $app [read_templates [file join $root templates]]]
         dict set runtime interp_limits $limits

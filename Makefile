@@ -1,6 +1,6 @@
 PREFIX ?= /usr/local
 TCLSH ?= tclsh9.1
-pkgdir = $(DESTDIR)$(PREFIX)/lib/ttrek-web-host0.2.7
+pkgdir = $(DESTDIR)$(PREFIX)/lib/ttrek-web-host0.2.8
 
 .PHONY: install test
 install:
