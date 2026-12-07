@@ -49,7 +49,7 @@ proc ::ttrek::web::host::configuration {app {file {}}} {
         set overrides [::tconfig::read_config $file]
         if {[dict exists $overrides tconfig]} {set overrides [::tconfig::load_config $file]}
         dict for {section properties} $overrides {
-            if {[dict exists $app mount_manifest] && [string match mount@* $section]} {
+            if {$section eq "valkey" || ([dict exists $app mount_manifest] && [string match mount@* $section])} {
                 dict set sections $section [dict merge [dict getdef $sections $section {}] $properties]
                 continue
             }
@@ -79,6 +79,7 @@ proc ::ttrek::web::host::configuration {app {file {}}} {
         set manifest [file join $root [dict get $config manifest]]
         set config [dict merge $config [composition $manifest [dict filter $sections key mount@*]]]
     }
+    dict set config valkey [dict getdef $sections valkey {}]
     dict set config database [dict get $sections database]
     dict set config groups [dict getdef $sections groups {}]
     set mode local
@@ -510,7 +511,7 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentConte
         if {$dialect ne "sqlite"} {error "Could not open the configured $dialect database."}
         return -options $opts $message
     }
-    set site [dict create app $app db $db config [dict remove $config stripe_secret_key stripe_webhook_secret google_client_secret database account_keys]]
+    set site [dict create app $app db $db config [dict remove $config stripe_secret_key stripe_webhook_secret google_client_secret database valkey account_keys]]
     try {
         set runtime [app_runtime $app [read_templates [file join $root templates]]]
         if {[dict exists $app shopMounts]} {
@@ -630,8 +631,15 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentConte
                 ::ttrek::web::console::mount $router -id [dict getdef $entry id admin] -prefix $prefix -settings $settings -user $auth
             } else {
                 set ns ::ttrek::web::[string range $package 10 end]
-                if {$initialize} {${ns}::initdb $db}
-                set service [${ns}::mount $router -prefix $prefix -settings $settings -user $auth]
+                set cacheArgs {}
+                if {[package vsatisfies [package provide $package] 0.2.0]} {
+                    package require ttrek-web-host::valkey
+                    if {![dict exists $site valkey]} {
+                        dict set site valkey [::ttrek::web::host::Valkey new [dict getdef $config valkey {}]]
+                    }
+                    set cacheArgs [list -valkey [list [dict get $site valkey] execute]]
+                } elseif {$initialize} {${ns}::initdb $db}
+                set service [${ns}::mount $router -prefix $prefix -settings $settings -user $auth {*}$cacheArgs]
                 $registry register $package $service
                 dict set site elements [dict merge [dict get $site elements] [::ttrek::web::widgets::mounted_elements $package]]
             }
@@ -666,6 +674,7 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentConte
 
 # Release application mounts and all host-owned resources.
 proc ::ttrek::web::host::close_site {site} {
+    if {[dict exists $site valkey]} {[dict get $site valkey] destroy}
     if {[dict exists $site packRoutes]} {[dict get $site packRoutes] destroy}
     if {[dict exists $site layouts]} {[dict get $site layouts] destroy}
     if {[dict exists $site app release_site]} {{*}[dict get $site app release_site] $site}
