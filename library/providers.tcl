@@ -13,6 +13,7 @@ proc ::ttrek::web::host::routes {site router} {
     if {[dict exists $site widgets]} {
         foreach name {widgets.css widgets.js} {
             set asset [::ttrek::web::widgets::asset $name]
+            $router add GET /_ttrek/widgets/$name [list ::ttrek::web::host::asset $asset] -strict true
             $router add GET /$name [list ::ttrek::web::host::asset $asset] -strict true
         }
     }

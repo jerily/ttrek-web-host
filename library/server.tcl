@@ -158,6 +158,29 @@ proc ::ttrek::web::host::open_revision {siteVar runtimeVar app} {
         }]
         dict set site config assetBundles [::ttrek::web::core::bundle_selection $tree $packages]
     }
+    set mounts {}
+    set settings {}
+    set services {}
+    foreach entry [dict getdef [::tjson::typed_to_simple $tree] mounts {}] {
+        set package [dict get $entry package]
+        set provider $package
+        set id [dict getdef $entry id {}]
+        if {$id ne {} && $package in {ttrek-web-chat ttrek-web-blog ttrek-web-wiki ttrek-web-files ttrek-web-admin-console}} {append provider @$id}
+        dict set mounts $provider [dict get $entry prefix]
+        set config [dict getdef $site config mount_settings $id [dict getdef $entry settings {}]]
+        dict set settings $provider $config
+        if {$package in {ttrek-web-admin-console ttrek-web-ratelimit ttrek-web-reqmon}} {
+            dict set services $provider [dict merge $entry [dict create settings $config]]
+        }
+    }
+    dict set site placement_plan [::ttrek::web::core::placement_plan $tree $mounts $settings $root]
+    # Monitoring surrounds the rate limiter, including its early 429 responses.
+    if {[dict exists $services ttrek-web-ratelimit]} {
+        set limiter [dict get $services ttrek-web-ratelimit]
+        dict unset services ttrek-web-ratelimit
+        dict set services ttrek-web-ratelimit $limiter
+    }
+    dict set site operational_mounts [dict values $services]
     if {[dict exists $document paymentSettled]} {
         dict set site paymentSettled [::ttrek::web::packs::node [dict get $document paymentSettled] S]
     }
@@ -442,7 +465,7 @@ proc ::ttrek::web::host::open_site {app config initialize} {
 proc ::ttrek::web::host::open_site_version {app config initialize componentContext} {
     variable widgetLimit
     package require ttrek-web-user 2.1.0
-    package require ttrek-web-widgets 0.1.7
+    package require ttrek-web-widgets 0.1.8
     package require tpathexp 1.2
     package require topenapi 0.2.0
     variable interp_defaults
@@ -582,19 +605,40 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentConte
         if {$accounts} {set authorize [list ::ttrek::web::user::widget_access $auth]}
         set registry [::ttrek::web::widgets::Registry new $authorize]
         dict set site widgets $registry
-        foreach provider [dict getdef $app widgets {}] {
+        set widgetPackages [dict getdef $app widgets {}]
+        if {$accounts && "ttrek-web-user" ni $widgetPackages} {lappend widgetPackages ttrek-web-user}
+        foreach provider $widgetPackages {
             if {$provider eq "ttrek-web-user"} {
                 $registry register $provider $auth -templates [dict get $auth -templates]
             } else {
                 $registry register $provider $auth -connection $db -templates $templates
             }
         }
-        dict set site elements [::ttrek::web::widgets::catalog [dict getdef $app widgets {}]]
+        dict set site elements [::ttrek::web::widgets::catalog $widgetPackages]
         if {[dict exists $app shopMounts]} {
             $registry register ttrek-web-shop {}
             dict set site elements [dict merge [dict get $site elements] [::ttrek::web::widgets::mounted_elements ttrek-web-shop]]
         }
         if {[dict exists $app prepare_site]} {set site [{*}[dict get $app prepare_site] $site $initialize]}
+        foreach entry [dict getdef $site operational_mounts {}] {
+            set package [dict get $entry package]
+            package require $package
+            if {$auth eq {}} {error "$package requires an account mount"}
+            set prefix [dict get $entry prefix]
+            set settings [dict get $entry settings]
+            if {$package eq "ttrek-web-admin-console"} {
+                ::ttrek::web::console::mount $router -id [dict getdef $entry id admin] -prefix $prefix -settings $settings -user $auth
+            } else {
+                set ns ::ttrek::web::[string range $package 10 end]
+                if {$initialize} {${ns}::initdb $db}
+                set service [${ns}::mount $router -prefix $prefix -settings $settings -user $auth]
+                $registry register $package $service
+                dict set site elements [dict merge [dict get $site elements] [::ttrek::web::widgets::mounted_elements $package]]
+            }
+        }
+        set placementRender [list ::ttrek::web::host::layout_fragments $registry]
+        if {[dict exists $app shopMounts]} {set placementRender [list ::ttrek::web::host::shop_layout $site]}
+        $router placement_context [dict create placement_plan [dict getdef $site placement_plan {}] placement_render $placementRender placement_elements [dict get $site elements]]
         if {[dict exists $site layouts]} {
             set widget {}
             set fragments {}

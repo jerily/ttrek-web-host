@@ -3,13 +3,19 @@ namespace eval ::ttrek::web::host {variable widgetLimit 100}
 # Raw router dispatch is also a public entry point for standalone launchers.
 # Scope the catalog around the whole native dispatch, including middleware.
 oo::class create ::ttrek::web::host::RevisionRouter {
-    variable router componentContext
+    variable router componentContext placementContext
     constructor {context} {
         set router [::tpathexp::router]
+        set placementContext {}
         set componentContext $context
     }
     destructor {$router destroy}
+    method placement_context {context} {set placementContext $context}
     method unknown {operation args} {
+        if {$operation in {dispatch lambda} && [dict size $placementContext]} {
+            lassign $args request context
+            set args [list $request [dict merge $context $placementContext]]
+        }
         if {$operation in {dispatch lambda}} {
             return [::ttrek::web::host::with_components $componentContext [list $router $operation {*}$args]]
         }
