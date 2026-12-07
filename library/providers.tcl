@@ -136,7 +136,7 @@ proc ::ttrek::web::host::bindings {site user grants capabilities id write {reque
             [dict create google_login [list string is true -strict $google] permissions $grants membership {}]
     }
     if {[dict exists $site payments]} {
-        dict set mounts ttrek-web-payments /billing
+        dict set mounts ttrek-web-payments [dict getdef $site app shopMounts ttrek-web-payments /billing]
         set checkout {}
         if {$uid ne {} && $id ne {} && [dict exists $site app billing]} {
             set billing [dict get $site app billing]
@@ -240,6 +240,16 @@ proc ::ttrek::web::host::invoke {site handler input params user write commands {
             }
         }
     }
+    if {[dict exists $site app shopMounts]} {
+        set session [shop_session $site $input $user $commands $write]
+        try {
+            dict set commands shop [list ::ttrek::web::shop::safe_interp_shop $session [expr {$write && $transactions eq "request" ? "write" : "read"}]]
+            set finish [list ::ttrek::web::host::shop_finish $session $finish]
+            return [::ttrek::web::shop::within $session {
+                run [dict get $site runtime] $handler $input $params $user [dict get $site db] $write $commands [dict getdef $site lock {}] $transactions $finish
+            }]
+        } finally {$session destroy}
+    }
     run [dict get $site runtime] $handler $input $params $user [dict get $site db] $write $commands [dict getdef $site lock {}] $transactions $finish
 }
 
@@ -336,6 +346,9 @@ proc ::ttrek::web::host::handle {site action request context params} {
     ::ttrek::web::adapters::bind_http commands $auth $request $context
     if {[dict exists $context layout_fields]} {dict set site runtime layoutFields [dict get $context layout_fields]}
     set input [dict create action $action path [dict get $request path] method $method input [dict create body $form]]
+    if {[dict exists $app shopMounts]} {
+        dict set input input query [dict getdef $request queryStringParameters {}]
+    }
     set transactions [expr {$action in [dict getdef $app scoped_transactions {}] ? "scoped" : "request"}]
     set prefs {}
     try {

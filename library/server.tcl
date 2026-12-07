@@ -313,6 +313,7 @@ proc ::ttrek::web::host::open_accounts {siteVar config initialize bundle} {
     set users [dict merge [dict filter $config key enabled_flows default_flow login_after_email_verification google_client_id google_redirect_uri] \
         $users [service_settings $config ttrek-web-user]]
     set options {}
+    if {[dict exists $app shopMounts]} {dict set users prefix [dict get $app shopMounts ttrek-web-user]}
     set callback [layout_callback $site [dict get $app layout]]
     if {$callback ne {}} {
         dict set options -layout-context $callback
@@ -349,6 +350,10 @@ proc ::ttrek::web::host::open_catalog {siteVar initialize packages} {
 }
 
 proc ::ttrek::web::host::settle_payment {runtime db handler uid checkout} {
+    if {[dict exists $runtime shopMounts]} {
+        ::ttrek::web::shop::settled [list ::ttrek::web::host::request_data $db $runtime true] [dict create id $uid] $checkout
+    }
+    if {$handler eq {}} return
     set result [run $runtime $handler {method POST} [dict create checkout_id $checkout status succeeded] [dict create id $uid] $db true]
     if {([dict exists $result statusCode] && [dict get $result statusCode] >= 400) ||
         ([string is integer -strict [lindex $result 0]] && [lindex $result 0] >= 400)} {
@@ -378,9 +383,10 @@ proc ::ttrek::web::host::open_payments {siteVar config} {
     }
     dict set paymentConfig title [dict get $app title]
     set callbacks {}
-    if {[dict exists $site paymentSettled] && [package vsatisfies [package present ttrek-web-payments] 0.1.33]} {
-        dict set callbacks -payment_settled [list ::ttrek::web::host::settle_payment [dict get $site runtime] [dict get $site db] [dict get $site paymentSettled]]
+    if {([dict exists $site paymentSettled] || [dict exists $app shopMounts]) && [package vsatisfies [package present ttrek-web-payments] 0.1.33]} {
+        dict set callbacks -payment_settled [list ::ttrek::web::host::settle_payment [dict get $site runtime] [dict get $site db] [dict getdef $site paymentSettled {}]]
     }
+    if {[dict exists $app shopMounts]} {lappend callbacks -prefix [dict get $app shopMounts ttrek-web-payments]}
     dict set site payments [::ttrek::web::payments::prepare_mount {*}$callbacks -store $store -user [dict get $site auth] \
         -config $paymentConfig \
         -secret_config [dict filter $config key stripe_secret_key stripe_webhook_secret]]
@@ -444,6 +450,16 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentConte
     set payments [dict getdef $app payments_enabled false]
     if {$payments && !$accounts} {error "The payments mount requires accounts."}
     if {$payments} {package require ttrek-web-payments 0.1.31}
+    set paths {}
+    foreach entry [dict getdef $config mount_entries {}] {dict set paths [dict get $entry package] [dict get $entry prefix]}
+    if {[dict exists $paths ttrek-web-shop]} {
+        package require ttrek-web-shop
+        set shopRoot [::ttrek::web::core::directory ttrek-web-shop]
+        dict set app schemas [concat [schema_paths $app] [list [file join $shopRoot sql shop.json]]]
+        dict unset app schema
+        dict set app shopMounts $paths
+        dict set app shopSettings [service_settings $config ttrek-web-shop]
+    }
     set options [database_options $app $config $initialize]
     set dialect [dict get $options db_dialect]
     if {$accounts} {
@@ -471,6 +487,15 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentConte
     set site [dict create app $app db $db config [dict remove $config stripe_secret_key stripe_webhook_secret google_client_secret database account_keys]]
     try {
         set runtime [app_runtime $app [read_templates [file join $root templates]]]
+        if {[dict exists $app shopMounts]} {
+            dict set runtime shopMounts [dict get $app shopMounts]
+            set schema [::tpersist::db_read_schema [file join $shopRoot sql shop.json]]
+            dict set runtime shopTables [lmap table [dict get $schema tables] {dict get $table name}]
+            set views [dict merge [read_templates [file join $shopRoot defaults templates]] [read_templates [file join $shopRoot templates]] [dict get $runtime templates] [::ttrek::web::widgets::presentation_templates]]
+            dict set runtime templates $views
+            set routes [::ttrek::web::core::read_text [file join $shopRoot library shop-routes.tcl]]
+            dict append runtime source "\n" $routes "\n" [list set ::app::mount_paths [dict get $app shopMounts]]
+        }
         dict set runtime interp_limits $limits
         open_revision site runtime $app
         if {$accounts} {
@@ -538,7 +563,10 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentConte
             dict set site member_mounts ttrek-web-address-book [dict create prefix $prefix \
                 request_service [list ::ttrek::web::address_book::member $mount]]
         }
-        if {$payments} {open_payments site $config}
+        if {$payments} {
+            open_payments site $config
+            if {[dict exists $app shopMounts]} {[dict get $site payments] install $router}
+        }
         open_prefs site $config
         if {[dict exists $app operations]} {
             set operations [::ttrek::web::core::read_operations [file join $root [dict get $app operations]] {}]
@@ -559,6 +587,10 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentConte
             }
         }
         dict set site elements [::ttrek::web::widgets::catalog [dict getdef $app widgets {}]]
+        if {[dict exists $app shopMounts]} {
+            $registry register ttrek-web-shop {}
+            dict set site elements [dict merge [dict get $site elements] [::ttrek::web::widgets::mounted_elements ttrek-web-shop]]
+        }
         if {[dict exists $app prepare_site]} {set site [{*}[dict get $app prepare_site] $site $initialize]}
         if {[dict exists $site layouts]} {
             set widget {}
@@ -566,6 +598,7 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentConte
             if {[dict exists $site widgets]} {
                 set widget [list ::ttrek::web::adapters::widget_command [dict get $site elements]]
                 set fragments [list ::ttrek::web::host::layout_fragments [dict get $site widgets]]
+                if {[dict exists $app shopMounts]} {set fragments [list ::ttrek::web::host::shop_layout $site]}
             }
             set currentUser {}
             set checkPermission {}
@@ -575,6 +608,7 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentConte
             }
             [dict get $site layouts] bind $currentUser [dict getdef $site prefs {}] $widget $fragments $checkPermission
         }
+        if {[dict exists $app shopMounts]} {install_shop_routes site}
         routes $site $router
     } on error {message opts} {
         close_site $site

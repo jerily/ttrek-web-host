@@ -154,6 +154,10 @@ proc ::ttrek::web::host::run_layout {runtime db provider request params user bin
     try {
         ::ttrek::web::adapters::check_handler $child $provider
         set broker [list ::ttrek::web::host::persist $db [dict get $runtime tables]]
+        if {[dict exists $runtime shopMounts]} {
+            dict set runtime tables [dict remove [dict get $runtime tables] {*}[dict get $runtime shopTables]]
+            set broker [list ::ttrek::web::host::persist $db [dict get $runtime tables]]
+        }
         set invocation [Invocation new {} $broker false request]
         ::ttrek::web::adapters::bind_persist $child [list $invocation call persist]
         ::ttrek::web::adapters::install_aliases $child $bindings
@@ -176,6 +180,9 @@ proc ::ttrek::web::host::run {runtime handler request params user {db {}} {write
             dict set bindings atomic [list ::ttrek::web::host::atomic $child $db $lock]
         }
         set prefix [list ::ttrek::web::host::request_data $db $runtime]
+        if {[dict exists $runtime shopMounts]} {
+            set prefix [list ::ttrek::web::host::shop_app_data $prefix]
+        }
         set invocation [Invocation new $bindings $prefix $write $transactions]
         set aliases {}
         if {[dict exists $bindings -route-packages]} {dict set aliases -route-packages [dict get $bindings -route-packages]}
@@ -193,7 +200,7 @@ proc ::ttrek::web::host::run {runtime handler request params user {db {}} {write
                     if {$lock ne {}} {::tpersist::db_execute $db $lock}
                     set result [{*}$command]
                     if {$finish ne {}} {set result [{*}$finish $result]}
-                    if {[dict exists $runtime packs]} {
+                    if {[dict exists $runtime packs] || [dict exists $runtime shopMounts]} {
                         set status [lindex $result 0]
                         if {[dict exists $result statusCode]} {set status [dict get $result statusCode]}
                         if {[string is integer -strict $status] && $status >= 400} {
