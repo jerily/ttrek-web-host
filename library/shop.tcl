@@ -20,7 +20,9 @@ proc ::ttrek::web::host::shop_session {site input user commands write} {
         if {$op eq "availability"} {return 0}
         throw {TTREK DATA 409} "Checkout is temporarily unavailable."
     }}]}
-    ::ttrek::web::shop::Request new $broker $commands [dict get $app shopMounts] [dict getdef $app shopSettings {}] $input $user
+    set crypto {}
+    if {[package vsatisfies [package present ttrek-web-shop] 0.1.1]} {lappend crypto [dict get $site store]}
+    ::ttrek::web::shop::Request new $broker $commands [dict get $app shopMounts] [dict getdef $app shopSettings {}] $input $user {*}$crypto
 }
 proc ::ttrek::web::host::shop_finish {session finish result} {
     $session check
@@ -61,4 +63,23 @@ proc ::ttrek::web::host::install_shop_routes {siteVar} {
         }
         $router add $method [dict get $route path] [list ::ttrek::web::host::dispatch $local $action] -strict true
     }
+}
+
+proc ::ttrek::web::host::expire_shop_orders {site} {
+    variable shopExpiryCursor
+    set db [dict get $site db]
+    if {![info exists shopExpiryCursor($db)]} {set shopExpiryCursor($db) 0}
+    set runtime [dict get $site runtime]
+    set broker [list ::ttrek::web::host::request_data $db $runtime true]
+    set rows [::ttrek::web::shop::expired_reservations $broker $shopExpiryCursor($db)]
+    foreach row $rows {
+        set shopExpiryCursor($db) [dict get $row id]
+        set session [shop_session $site {method POST} [dict create id [dict get $row buyer]] {} true]
+        try {
+            ::tpersist::db_transaction $db [list $session close-reservation $row]
+        } on error {message opts} {
+            puts stderr "web host: could not reconcile shop reservation [dict get $row public_id]"
+        } finally {$session destroy}
+    }
+    if {[llength $rows] < 40} {set shopExpiryCursor($db) 0}
 }
