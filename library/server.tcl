@@ -319,6 +319,9 @@ proc ::ttrek::web::host::open_accounts {siteVar config initialize bundle} {
         dict set options -layout-context $callback
         set users [dict merge $users [::ttrek::web::adapters::layout_templates $templates [dict get $app layout] [::ttrek::web::user::prepare_templates]]]
     }
+    if {[dict exists $app account_menu_template]} {
+        dict set users templates menu.html.jinja [dict get $templates [dict get $app account_menu_template]]
+    }
     dict set site auth [::ttrek::web::user::mount $router -store $store -config $users \
         -secret_config [dict filter $config key google_client_secret] {*}$options]
 }
@@ -627,6 +630,7 @@ proc ::ttrek::web::host::close_site {site} {
     foreach validator [dict values [dict getdef $site validators {}]] {$validator destroy}
     if {[dict exists $site payments]} {[dict get $site payments] destroy}
     if {[dict exists $site auth]} {::ttrek::web::user::release [dict get $site auth]}
+    unset -nocomplain ::ttrek::web::host::shopExpiryCursor([dict get $site db])
     ::tpersist::db_disconnect [dict get $site db]
     foreach handle [dict getdef $site handles {}] {::tink::unregister_keyset $handle}
 }
@@ -677,6 +681,9 @@ proc ::ttrek::web::host::respond {context request} {
 
 # Reconcile the app's scheduled job and independently retry its background work.
 proc ::ttrek::web::host::tick {site} {
+    if {[dict exists $site payments] && [dict getdef $site app shopSettings expire_reservations false] && [catch {expire_shop_orders $site}]} {
+        puts stderr {web host: shop reservation expiry failed}
+    }
     if {[dict exists $site app job] && [catch {run_job $site}]} {
         puts stderr {web host: scheduled job failed}
     }
@@ -717,7 +724,7 @@ proc ::ttrek::web::host::serve {title bootstrap configure open argv} {
         set server [::twebserver::create_server [dict create rootdir [pwd]] ::ttrek::web::host::respond $init]
         try {
             ::twebserver::listen_server -http -host [dict get $config listen_host] -num_threads 2 $server [dict get $config port]
-            if {[dict exists $master app job] || [dict exists $master maintenance]} {variable timer [after 0 [list ::ttrek::web::host::tick $master]]}
+            if {[dict exists $master app job] || [dict exists $master maintenance] || [dict getdef $master app shopSettings expire_reservations false]} {variable timer [after 0 [list ::ttrek::web::host::tick $master]]}
             puts [startup_message $title $master]
             flush stdout
             ::twebserver::wait_signal
