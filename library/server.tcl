@@ -327,7 +327,7 @@ proc ::ttrek::web::host::open_accounts {siteVar config initialize bundle} {
         set policy [dict merge $policy {require_https_origin false secure_cookies false
             require_email_delivery false show_verification_codes true}]
     }
-    set policy [dict merge $policy [dict filter $config key registration_honeypot registration_captcha captcha_ttl captcha_length captcha_letters login_captcha_after login_captcha_window]]
+    set policy [dict merge $policy [dict filter $config key collect_display_name registration_honeypot registration_captcha captcha_ttl captcha_length captcha_letters login_captcha_after login_captcha_window]]
     set store [::ttrek::web::user::create -connection $db -config $policy]
     dict set site store $store
     if {$initialize} {::ttrek::web::user::sync_access $store [dict get $config groups] [dict getdef $app permissions {}]}
