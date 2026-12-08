@@ -134,7 +134,17 @@ proc ::ttrek::web::host::bindings {site user grants capabilities id write {reque
         dict set mounts ttrek-web-user [dict get $auth -prefix]
         set google [::ttrek::web::user::flow_enabled $auth google]
         set accountContext [dict create google_login [list string is true -strict $google] permissions $grants membership {}]
-        if {$uid ne {}} {dict set accountContext public_profile [list ::ttrek::web::user::public_profile [dict get $auth -store]]}
+        if {$uid ne {}} {
+            dict set accountContext public_profile [list ::ttrek::web::user::public_profile [dict get $auth -store]]
+            dict set accountContext groups [list ::ttrek::web::user::groups [dict get $auth -store] $uid]
+            if {[dict exists $site package_paths ttrek-web-team]} {
+                set store [dict get $auth -store]
+                dict set accountContext workspace_group [list ::ttrek::web::user::workspace_group $store $uid]
+                if {$write} {
+                    dict set accountContext set_workspace_group [list ::ttrek::web::user::set_workspace_group $store [::tpersist::db_table team_memberships] $uid]
+                }
+            }
+        }
         ::ttrek::web::adapters::bind commands $mounts $mounts ttrek-web-user $accountContext
     }
     if {[dict exists $site payments]} {
@@ -225,6 +235,9 @@ proc ::ttrek::web::host::checkout_page {site user request params result csrf {co
 proc ::ttrek::web::host::invoke {site handler input params user write commands {transactions request} {finish {}} {executor {}}} {
     if {$executor ne {}} {
         return [{*}$executor $site $handler $input $params $user $write $commands $transactions $finish]
+    }
+    if {$write && [dict exists $site package_paths ttrek-web-team]} {
+        dict set site runtime workspaceStore [dict get $site auth -store]
     }
     if {[dict exists $site runtime packs]} {
         set plan [dict get $site runtime packs]

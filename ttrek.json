@@ -1,6 +1,6 @@
 {
   "name": "ttrek-web-host",
-  "version": "0.2.15",
+  "version": "0.2.16",
   "url": "https://github.com/jerily/ttrek-web-host",
   "license": "UNLICENSED",
   "description": "Private standalone runtime for safe Tcl web applications.",
@@ -11,7 +11,7 @@
     "ttrek-web-core": "^0.2.21",
     "ttrek-web-components": "^0.1.7",
     "ttrek-web-prefs": "^0.1.1",
-    "ttrek-web-user": "^2.2.2",
+    "ttrek-web-user": "^2.2.3",
     "ttrek-web-widgets": "^0.1.8",
     "tpersist": "^0.1.14",
     "tpersist-sqlite": "^0.1.9",
