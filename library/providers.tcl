@@ -137,10 +137,13 @@ proc ::ttrek::web::host::bindings {site user grants capabilities id write {reque
         if {$uid ne {}} {
             dict set accountContext public_profile [list ::ttrek::web::user::public_profile [dict get $auth -store]]
             dict set accountContext groups [list ::ttrek::web::user::groups [dict get $auth -store] $uid]
+            set store [dict get $auth -store]
+            dict set accountContext list_groups [list ::ttrek::web::user::list_groups $store $uid]
+            if {$write} {dict set accountContext manage_named_group [list ::ttrek::web::user::manage_named_group $store $uid]}
             if {[dict exists $site package_paths ttrek-web-team]} {
-                set store [dict get $auth -store]
                 dict set accountContext workspace_group [list ::ttrek::web::user::workspace_group $store $uid]
                 if {$write} {
+                    dict set accountContext create_workspace_group [list ::ttrek::web::user::create_workspace_group $store [::tpersist::db_table team_memberships] $uid]
                     dict set accountContext set_workspace_group [list ::ttrek::web::user::set_workspace_group $store [::tpersist::db_table team_memberships] $uid]
                 }
             }
