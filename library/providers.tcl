@@ -133,8 +133,9 @@ proc ::ttrek::web::host::bindings {site user grants capabilities id write {reque
         set auth [dict get $site auth]
         dict set mounts ttrek-web-user [dict get $auth -prefix]
         set google [::ttrek::web::user::flow_enabled $auth google]
-        ::ttrek::web::adapters::bind commands $mounts $mounts ttrek-web-user \
-            [dict create google_login [list string is true -strict $google] permissions $grants membership {}]
+        set accountContext [dict create google_login [list string is true -strict $google] permissions $grants membership {}]
+        if {$uid ne {}} {dict set accountContext public_profile [list ::ttrek::web::user::public_profile [dict get $auth -store]]}
+        ::ttrek::web::adapters::bind commands $mounts $mounts ttrek-web-user $accountContext
     }
     if {[dict exists $site payments]} {
         dict set mounts ttrek-web-payments [dict getdef $site app shopMounts ttrek-web-payments /billing]
