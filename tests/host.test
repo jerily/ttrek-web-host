@@ -1,5 +1,5 @@
 package require tcltest
-package require -exact ttrek-web-host 0.2.17
+package require -exact ttrek-web-host 0.2.18
 namespace import ::tcltest::test
 
 # A second standalone application with a public route, no account or payment mounts.
@@ -306,6 +306,15 @@ test fulltext-search {a safe handler filters and ranks declared virtual fields} 
 } -cleanup {
     ::tpersist::db_execute $db [::tpersist::db_where [::tpersist::db_delete cards] -expr {title = 'linen'}]
 } -result linen
+
+test coalesce-columns {the read-only broker resolves all COALESCE arguments against the app schema} -body {
+    set tables [dict get $runtime tables]
+    set query [::ttrek::web::host::statement $tables false [::tpersist::db_select cards -expr {COALESCE(title, 'Untitled')}]]
+    set first [lindex [dict get [lindex [dict get $query columns] 0] items] 0]
+    set invalid [::tpersist::db_select cards -expr {COALESCE(title, private_title)}]
+    catch {::ttrek::web::host::statement $tables false $invalid} message options
+    list [dict get $first table] [dict get $options -errorcode]
+} -result {cards {TTREK DATA 400}}
 
 test fulltext-columns {search fields and ordinary columns have distinct validation rules} -body {
     set errors {}

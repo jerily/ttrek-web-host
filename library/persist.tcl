@@ -24,7 +24,7 @@ proc ::ttrek::web::host::expression {node bindings {depth 0} {excluded {}}} {
     if {$depth > 32} {fail 400 "Expression nesting exceeds 32 levels"}
     set kind [dict get $node node]
     if {$kind ni {col star null value param alias eq ne lt le gt ge like add sub mul div in not_in
-        and or not is_null is_not_null asc desc sum avg min max count match match_score}} {fail 400 "Unsupported expression"}
+        and or not is_null is_not_null asc desc sum avg min max count coalesce match match_score}} {fail 400 "Unsupported expression"}
     switch -- $kind {
         col {
             set col [dict get $node name]
