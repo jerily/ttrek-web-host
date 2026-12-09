@@ -1,5 +1,5 @@
 package require tcltest
-package require -exact ttrek-web-host 0.2.18
+package require -exact ttrek-web-host 0.2.19
 namespace import ::tcltest::test
 
 # A second standalone application with a public route, no account or payment mounts.
@@ -233,6 +233,85 @@ test persist-callbacks {only validated logical operations reach the supplied exe
         [catch {{*}$broker false $callbacks db_increment cards {} id} message opts] [dict get $opts -errorcode] \
         [catch {{*}$broker true $callbacks db_execute [::tpersist::db_select other_app]} message opts] [dict get $opts -errorcode]
 } -result {{{node col name title table cards}} 100 -params {} fixture 1 {TTREK DATA 403} 1 {TTREK DATA 400}}
+
+test cte-broker {only visible outputs of each scoped CTE become columns of the next query} -body {
+    set tables [dict get $runtime tables]
+    set source [::tpersist::db_select cards -expr {title AS heading, id}]
+    set first [::tpersist::db_cte chosen $source -columns {text key}]
+    set second [::tpersist::db_cte result [::tpersist::db_select chosen -columns text]]
+    set q [::tpersist::db_with [::tpersist::db_select result] [list $first $second]]
+    set bound [::ttrek::web::host::statement $tables false $q]
+    set bodies [lmap c [dict get $bound with] {dict get $c query}]
+    list [::ttrek::web::host::result_columns $bound] [dict get $bound limit] \
+        [lmap b $bodies {dict exists $b limit}] [dict get [lindex [dict get [lindex $bodies 1] columns] 0] table]
+} -result {text 100 {0 0} chosen}
+
+test cte-computed-names {an inferred output name cannot change the meaning of an input sort column} -body {
+    set tables [dict get $runtime tables]
+    dict set tables cards columns column_1 {type integer}
+    set source [::tpersist::db_order_by [::tpersist::db_select cards -expr {9}] -expr {column_1}]
+    set query [::tpersist::db_with [::tpersist::db_select c] [list [::tpersist::db_cte c $source]]]
+    set bound [::ttrek::web::host::statement $tables false $query]
+    set definition [dict get [lindex [dict get $bound with] 0] query]
+    list [::ttrek::web::host::result_columns $bound] [dict get [lindex [dict get $definition order_by] 0] table]
+} -result {column_1 cards}
+
+test cte-recursive {the seed supplies the shape for self-reference and compound ordering uses output names} -body {
+    set tables [dict get $runtime tables]
+    set seed [::tpersist::db_select -expr {1 AS n}]
+    set step [::tpersist::db_where [::tpersist::db_select series -expr {n + 1}] -expr {n < 3}]
+    set cte [::tpersist::db_cte series [::tpersist::db_union $seed $step -all]]
+    set body [::tpersist::db_union [::tpersist::db_select series] [::tpersist::db_select -expr {3 AS n}]]
+    set q [::tpersist::db_with [::tpersist::db_order_by $body -expr {n DESC}] [list $cte] -recursive]
+    set bound [::ttrek::web::host::statement $tables false $q]
+    list [::ttrek::web::host::result_columns $bound] [dict get [::tpersist::db_execute $db $bound] rows]
+} -result {n {{n 3} {n 2} {n 1}}}
+
+test cte-scoped-mapping {storage mapping sees only authorized physical SELECT sources throughout the tree} -body {
+    set tables [dict get $runtime tables]
+    set source [::tpersist::db_select cards -columns title]
+    set select [::tpersist::db_union $source $source -all]
+    set select [::tpersist::db_with [::tpersist::db_select c -columns title] [list [::tpersist::db_cte c $select]]]
+    set mapper [list apply {{table} {
+        dict set table alias [dict getdef $table alias [dict get $table name]]
+        dict set table name mapped_cards
+        return $table
+    }}]
+    set callbacks [dict create db_execute {list write} db_execute_select {list read} read_table $mapper]
+    lassign [::ttrek::web::host::persist_with $tables false $callbacks db_execute $select] type bound
+    set union [dict get [lindex [dict get $bound with] 0] query union]
+    set write [::ttrek::web::host::persist_with $tables true $callbacks db_execute [::tpersist::db_insert cards]]
+    list $type [dict get $bound table name] [dict get $union left table name] [dict get $union right table alias] \
+        [lindex $write 0] [dict get [lindex $write 1] table name]
+} -result {read c mapped_cards cards write cards}
+
+test cte-catalog-errors {unauthorized sources, fields and malformed SELECT shapes fail inside every scope} -body {
+    set tables [dict get $runtime tables]
+    set valid [::tpersist::db_select cards -columns id]
+    set outer [::tpersist::db_select c -columns id]
+    set errors {}
+    foreach inner [list [::tpersist::db_select undeclared] [::tpersist::db_select cards -columns unknown] \
+                        [::tpersist::db_union $valid [::tpersist::db_select undeclared]] \
+                        [dict replace $valid kind update] [dict replace $valid table [::tpersist::db_table cards -schema outside]]] {
+        # The broker also accepts dictionaries directly, so no builder can establish trust.
+        set q [dict replace $outer with [list [dict create name c query $inner]]]
+        catch {::ttrek::web::host::statement $tables true $q} msg opts
+        lappend errors [dict get $opts -errorcode]
+    }
+    set c [::tpersist::db_cte c $valid]
+    set forward [::tpersist::db_cte c [::tpersist::db_select later]]
+    set step [::tpersist::db_union $valid [::tpersist::db_select c -columns hidden]]
+    set invalid [list [::tpersist::db_with [::tpersist::db_select c -columns title] [list $c]] \
+        [::tpersist::db_with [::tpersist::db_select C] [list $c]] \
+        [::tpersist::db_with $outer [list $forward [::tpersist::db_cte later $valid]]] \
+        [::tpersist::db_with $outer [list [::tpersist::db_cte c $step]] -recursive] \
+        [dict replace $valid with [list [dict create name c query $valid]] hidden $valid]]
+    foreach q $invalid {
+        catch {::ttrek::web::host::statement $tables false $q} msg opts
+        lappend errors [dict get $opts -errorcode]
+    }
+    lsort -unique $errors
+} -result {{TTREK DATA 400}}
 
 test preference-route {a signed-out visitor chooses a theme and reads it on the next request} -setup {
     file mkdir [file join $root etc]
