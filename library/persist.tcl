@@ -8,14 +8,32 @@ proc ::ttrek::web::host::alias {name} {
     return $name
 }
 
-# Resolve table aliases against this revision before examining any expression.
-proc ::ttrek::web::host::bind_table {tables table bindingsVar} {
+proc ::ttrek::web::host::query_fields {value allowed} {
+    foreach key [dict keys $value] {
+        if {$key ni $allowed} {fail 400 "Unsupported app query field: $key"}
+    }
+}
+
+# Bind against logical names before the optional trusted storage mapper runs.
+# An empty scope entry reserves the name of a CTE which is not yet visible.
+proc ::ttrek::web::host::bind_table {tables scope table bindingsVar readTable} {
     upvar 1 $bindingsVar bindings
+    query_fields $table {node name alias}
+    if {[dict get $table node] ne "table"} {fail 400 "Expected an app table"}
     set name [dict get $table name]
-    if {[dict exists $table schema] || ![dict exists $tables $name]} {fail 400 "Unknown app table: $name"}
     set alias [alias [dict getdef $table alias $name]]
-    if {[dict exists $bindings $alias]} {fail 400 "Duplicate table alias: $alias"}
-    dict set bindings $alias [dict get $tables $name]
+    if {[lsearch -nocase -exact [dict keys $bindings] $alias] >= 0} {fail 400 "Duplicate table alias: $alias"}
+    set key [string tolower $name]
+    if {[dict exists $scope $key]} {
+        set derived [dict get $scope $key]
+        if {$derived eq {} || [dict get $derived name] ne $name} {fail 400 "Unavailable CTE: $name"}
+        dict set bindings $alias $derived
+    } else {
+        if {![dict exists $tables $name]} {fail 400 "Unknown app table: $name"}
+        dict set bindings $alias [dict get $tables $name]
+        if {[llength $readTable]} {set table [{*}$readTable $table]}
+    }
+    return $table
 }
 
 # The tpersist compiler validates syntax. Here we resolve every column reference,
@@ -78,10 +96,13 @@ proc ::ttrek::web::host::projections {nodes bindings} {
         }
         set tables [dict keys $bindings]
         if {[dict exists $node table]} {set tables [list [dict get $node table]]}
+        if {![llength $tables]} {fail 400 "A wildcard requires a table"}
         foreach table $tables {
+            if {![dict exists $bindings $table]} {fail 400 "Unknown wildcard qualifier"}
             foreach col [dict keys [dict get $bindings $table columns]] {lappend result [::tpersist::db_col $col -table $table]}
         }
     }
+    if {[llength $nodes] && ![llength $result]} {fail 400 "Projection has no visible columns"}
     if {[llength $result] > 128} {fail 400 "Too many result columns"}
     return $result
 }
@@ -92,31 +113,163 @@ proc ::ttrek::web::host::columns {table names {message "Unknown app column"}} {
     }
 }
 
-proc ::ttrek::web::host::statement {tables write query} {
-    set kind [dict get $query kind]
-    if {$kind ni {select insert delete update}} {fail 400 "Unsupported app statement"}
-    if {$kind ne "select" && !$write} {fail 403 "This invocation is read-only"}
-    if {[dict exists $query insert_select]} {fail 400 "Unsupported app statement source"}
-    set bindings {}
-    set source [dict get $query table]
-    bind_table $tables $source bindings
-    set table [dict get $tables [dict get $source name] columns]
-    set joins {}
-    if {[llength [dict getdef $query joins {}]] > 4} {fail 400 "Too many joins"}
-    foreach join [dict getdef $query joins {}] {
-        bind_table $tables [dict get $join table] bindings
-        dict set join on [expression [dict get $join on] $bindings]
-        lappend joins $join
+# Return the ordered names in a bound SELECT (wildcards have already been expanded).
+proc ::ttrek::web::host::result_columns {query} {
+    while {[dict exists $query union]} {set query [dict get $query union left]}
+    return [lmap node [dict get $query columns] {dict get $node name}]
+}
+
+# A derived relation exposes only its selected columns. Full-text virtual fields
+# belong to physical tables and are never introduced into a CTE's output schema.
+proc ::ttrek::web::host::cte_schema {definition query} {
+    set output [result_columns $query]
+    if {[dict exists $definition columns]} {
+        set names [dict get $definition columns]
+        if {![llength $names] || [llength $names] != [llength $output]} {fail 400 "CTE column count does not match its query"}
+    } else {
+        set names $output
     }
-    if {[llength $joins]} {dict set query joins $joins}
-    if {$kind eq "select"} {
-        if {![llength [dict getdef $query columns {}]]} {dict set query columns [list [::tpersist::db_star]]}
+    set columns {}
+    foreach name $names {
+        alias $name
+        if {[lsearch -nocase -exact [dict keys $columns] $name] >= 0} {fail 400 "Duplicate CTE column: $name"}
+        dict set columns $name {}
+    }
+    return [dict create name [dict get $definition name] columns $columns]
+}
+
+proc ::ttrek::web::host::select_statement {tables scope query readTable budgetVar depth {definition {}} {self {}}} {
+    upvar 1 $budgetVar budget
+    if {[incr budget -1] < 0} {fail 400 "Too many SELECT blocks"}
+    if {$depth > 32} {fail 400 "Query nesting exceeds 32 levels"}
+    if {[dict get $query version] ne "1" || [dict get $query kind] ne "select"} {fail 400 "Expected an app SELECT"}
+    set nested [expr {$depth + 1}]
+    set declared {}
+    set recursive [dict getdef $query recursive false]
+    if {![string is boolean -strict $recursive] || ($recursive && ![dict exists $query with])} {fail 400 "Invalid recursive query"}
+    if {[dict exists $query with]} {
+        set definitions [dict get $query with]
+        if {![llength $definitions]} {fail 400 "Expected a CTE definition"}
+        foreach cte $definitions {
+            query_fields $cte {name query columns}
+            set name [alias [dict get $cte name]]
+            set key [string tolower $name]
+            if {[dict exists $declared $key]} {fail 400 "Duplicate CTE: $name"}
+            dict set declared $key 1
+            dict set scope $key {}
+        }
+        set resolved {}
+        foreach cte $definitions {
+            set body [select_statement $tables $scope [dict get $cte query] $readTable budget $nested \
+                [expr {$recursive ? $cte : {}}]]
+            dict set scope [string tolower [dict get $cte name]] [cte_schema $cte $body]
+            lappend resolved [dict replace $cte query $body]
+        }
+        dict set query with $resolved
+    }
+    # The page bound applies only to the complete query. Limiting an anchor or
+    # a definition would silently change aggregates, joins and recursive output.
+    foreach clause {limit offset} {
+        if {[dict exists $query $clause]} {
+            set count [dict get $query $clause]
+            if {![string is wideinteger -strict $count] || $count < 0 || $count > 9223372036854775807} {
+                fail 400 "Invalid page $clause"
+            }
+        }
+    }
+    if {!$depth} {
         set limit [dict getdef $query limit 100]
         if {![string is integer -strict $limit] || $limit < 0 || $limit > 100} {fail 400 "Invalid page limit"}
         dict set query limit $limit
     }
+    if {[dict exists $query union]} {
+        query_fields $query {version kind with recursive union order_by limit offset}
+        set union [dict get $query union]
+        query_fields $union {left right all}
+        if {![string is boolean -strict [dict get $union all]]} {fail 400 "Invalid UNION operator"}
+        set left [select_statement $tables $scope [dict get $union left] $readTable budget $nested]
+        set rightSelf {}
+        if {[dict size $definition]} {set rightSelf [cte_schema $definition $left]}
+        set right [select_statement $tables $scope [dict get $union right] $readTable budget $nested {} $rightSelf]
+        dict set query union [dict replace $union left $left right $right]
+        set names [result_columns $left]
+        if {[llength $names] != [llength [result_columns $right]]} {fail 400 "UNION column counts differ"}
+        foreach node [dict getdef $query order_by {}] {
+            if {[dict get $node node] in {asc desc}} {set node [dict get $node expr]}
+            if {[dict get $node node] ne "col" || [dict exists $node table] || [dict get $node name] ni $names} {
+                fail 400 "Order a UNION by an output column"
+            }
+        }
+        return $query
+    }
+    query_fields $query {version kind with recursive table columns joins where group_by having order_by limit offset distinct}
+    if {[dict size $self]} {
+        set name [dict get $self name]
+        set key [string tolower $name]
+        if {![dict exists $declared $key]} {
+            set references [expr {[dict getdef $query table name {}] eq $name}]
+            foreach join [dict getdef $query joins {}] {
+                if {[dict get $join table name] eq $name} {
+                    if {[dict get $join type] eq "left"} {fail 400 "Recursive reference on nullable side of a join"}
+                    incr references
+                }
+            }
+            if {$references > 1} {fail 400 "Multiple recursive references"}
+            dict set scope $key $self
+        }
+    }
+    return [flat_statement $tables $scope $query $readTable $depth]
+}
+
+proc ::ttrek::web::host::statement {tables write query {readTable {}}} {
+    try {
+        set kind [dict get $query kind]
+        if {$kind eq "select"} {
+            # Count visits as well as depth for direct Tcl dictionaries which share subtrees.
+            set budget 4096
+            return [select_statement $tables {} $query $readTable budget 0]
+        }
+        switch -- $kind {
+            insert {set allowed {version kind table values returning on_conflict}}
+            update {set allowed {version kind table values where returning}}
+            delete {set allowed {version kind table where returning}}
+            default {fail 400 "Unsupported app statement"}
+        }
+        if {!$write} {fail 403 "This invocation is read-only"}
+        query_fields $query $allowed
+        if {[dict get $query version] ne "1"} {fail 400 "Unsupported app statement version"}
+        return [flat_statement $tables {} $query {} 0]
+    } trap {TCL LOOKUP DICT} {} {
+        fail 400 "Incomplete app query"
+    } trap {TCL VALUE} {} {
+        fail 400 "Malformed app query"
+    }
+}
+
+proc ::ttrek::web::host::flat_statement {tables scope query readTable depth} {
+    set kind [dict get $query kind]
+    set bindings {}
+    if {$kind ne "select" || [dict exists $query table]} {
+        set source [dict get $query table]
+        dict set query table [bind_table $tables $scope $source bindings $readTable]
+        if {$kind ne "select"} {set table [dict get $tables [dict get $source name] columns]}
+    } elseif {[llength [dict getdef $query joins {}]]} {
+        fail 400 "A join requires a FROM table"
+    }
+    set joins {}
+    if {[llength [dict getdef $query joins {}]] > 4} {fail 400 "Too many joins"}
+    foreach join [dict getdef $query joins {}] {
+        query_fields $join {table type on}
+        dict set join table [bind_table $tables $scope [dict get $join table] bindings $readTable]
+        dict set join on [expression [dict get $join on] $bindings]
+        lappend joins $join
+    }
+    if {[llength $joins]} {dict set query joins $joins}
+    if {$kind eq "select" && ![llength [dict getdef $query columns {}]]} {dict set query columns [list [::tpersist::db_star]]}
     foreach key {columns returning} {
-        if {[dict exists $query $key]} {dict set query $key [projections [dict get $query $key] $bindings]}
+        if {![dict exists $query $key]} continue
+        set terms [projections [dict get $query $key] $bindings]
+        dict set query $key $terms
     }
     set aliases {}
     foreach term [dict getdef $query columns {}] {
@@ -139,6 +292,16 @@ proc ::ttrek::web::host::statement {tables write query} {
         if {[dict exists $query $key]} {
             dict set query $key [lmap node [dict get $query $key] {expression $node $bindings}]
         }
+    }
+    if {$depth} {
+        # Bind references such as ORDER BY column_1 before generating names
+        # for any computed terms that a consuming query may reference.
+        set index 0
+        dict set query columns [lmap node [dict get $query columns] {
+            incr index
+            if {[dict get $node node] ni {alias col}} {set node [::tpersist::db_alias $node column_$index]}
+            set node
+        }]
     }
     foreach path {values {on_conflict values}} {
         if {![dict exists $query {*}$path]} continue
@@ -187,8 +350,12 @@ proc ::ttrek::web::host::persist_with {tables write callbacks operation args} {
             foreach {key value} $options {
                 if {$key ni {-nulls -params}} {fail 400 "Unsupported execution option"}
             }
-            set query [statement $tables $write $query]
-            return [{*}[dict get $callbacks db_execute] $query {*}$options]
+            set query [statement $tables $write $query [dict getdef $callbacks read_table {}]]
+            set command [dict get $callbacks db_execute]
+            if {[dict get $query kind] eq "select" && [dict exists $callbacks db_execute_select]} {
+                set command [dict get $callbacks db_execute_select]
+            }
+            return [{*}$command $query {*}$options]
         }
         db_increment {
             if {!$write} {fail 403 "This invocation is read-only"}
