@@ -461,7 +461,7 @@ proc ::ttrek::web::packs::claim {db prefix schema receipt} {
     set name ttrek_preset_receipts
     if {$schema eq {}} {set table [db_table $name]} else {set table [db_table $name -schema $schema]}
     set definition [db_define_table $name {
-        purpose {type text not_null true} scope {type text not_null true} preset {type text not_null true}
+        purpose {type varchar length 40 not_null true} scope {type varchar length 256 not_null true} preset {type text not_null true}
         version {type text not_null true} digest {type text not_null true} actor {type text not_null true}
         row_count {type integer not_null true}
     } -primary_key {purpose scope}]
