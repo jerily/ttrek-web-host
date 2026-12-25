@@ -1,0 +1,176 @@
+package require tcltest
+package require ttrek-web-host
+namespace import ::tcltest::test
+
+set root [::tcltest::makeDirectory app-routes]
+set origin http://localhost:8080
+set config [dict create root $root origin $origin data_directory [file join $root data]]
+foreach folder {library api sql} {file mkdir [file join $root $folder]}
+::tcltest::makeFile {
+    proc ::app::home {request params user} {
+        respond 200 [list front [dict get $request method] [dict exists $request headers] [info commands open]]
+    }
+    proc ::app::quote {request params user} {
+        set input [dict get $request input]
+        respond 200 [list [dict get $params zone] [dict get $input query rush] \
+            [dict get $input body parcels] [info commands atomic] [dict exists $request headers]]
+    }
+    proc ::app::order {request params user} {
+        set input [dict get $request input]
+        set amount [dict getdef $input body count 0]
+        respond 200 [list [dict get $params name] [dict getdef $input query tag {}] $amount]
+    }
+    proc ::app::account {request params user} {
+        respond 200 [list [dict get $user id] [dict exists $user email] [csrf issue]]
+    }
+    proc ::app::write {request params user} {
+        persist db_execute [persist db_values [persist db_insert items] {name added}]
+        if {[dict get $params result] eq "abort"} {error "abort"}
+        respond 200 saved
+    }
+} library/handlers.tcl $root
+::tcltest::makeFile {{
+    "version":1,"tables":[{"name":"items","columns":{"id":{"type":"integer","primary_key":true},"name":{"type":"text"}}}]
+}} sql/items.json $root
+::tcltest::makeFile {{
+    "parameters":[
+        {"in":"path","name":"zone","required":true,"schema":{"type":"string","enum":["local","national"]}},
+        {"in":"query","name":"rush","required":true,"schema":{"type":"boolean"},"example":true}
+    ],
+    "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{
+        "parcels":{"type":"integer","minimum":1}},"required":["parcels"],"additionalProperties":false}}}}
+}} api/quote.json $root
+
+set app {{
+    "format":"ttrek-web-app/1","mounts":[],
+    "routes":[
+        {"id":"home","summary":"Home","methods":["GET"],"path":"/","handler":["::app::home"]},
+        {"id":"quote","summary":"Quote","methods":["POST"],"path":"/quote/:zone","handler":["::app::quote"],
+         "operations":{"POST":"api/quote.json"}}
+    ]
+}}
+::tcltest::makeFile $app app.json $root
+proc send_request {site method path args} {
+    set request [dict create method $method httpMethod $method path $path headers {} {*}$args]
+    ::ttrek::web::host::dispatch_request $site $request {addr 127.0.0.1}
+}
+
+test app-routes {each application procedure runs with safe input and only its route's parameters} -setup {
+    set site [::ttrek::web::host::open_app $config]
+    set headers [dict create origin $origin content-type application/json cookie secret]
+    set args [list headers $headers queryString rush=true body {{"parcels":2}}]
+} -body {
+    set front [send_request $site GET / headers $headers]
+    set quote [send_request $site POST /quote/local {*}$args]
+    set bad [send_request $site POST /quote/other {*}$args]
+    set missing [send_request $site POST /quote/local {*}$args body {{}}]
+    set originError [send_request $site POST /quote/local {*}$args headers [dict remove $headers origin]]
+    list [dict get $front body] [dict get $quote body] [dict get $bad statusCode] [dict get $missing statusCode] [dict get $originError statusCode]
+} -cleanup {
+    ::ttrek::web::host::close_site $site
+} -result {{front GET 0 {}} {local 1 2 {} 0} 400 400 403}
+
+test app-operation {method-specific validators bind path, repeated query and form fields and are released} -setup {
+    ::tcltest::makeFile {{
+        "parameters":[
+            {"in":"path","name":"name","required":true,"schema":{"type":"string"}},
+            {"in":"query","name":"tag","schema":{"type":"array","items":{"type":"string"}}}
+        ]
+    }} api/load.json $root
+    ::tcltest::makeFile {{
+        "requestBody":{"required":true,"content":{"application/x-www-form-urlencoded":{
+            "schema":{"type":"object","properties":{"count":{"type":"integer","minimum":1}},"required":["count"]}}}}
+    }} api/order.json $root
+    ::tcltest::makeFile {{
+        "format":"ttrek-web-app/1","mounts":[],"routes":[
+            {"id":"order","summary":"Order","methods":["GET","POST"],"path":"/orders/:name","handler":["::app::order"],
+              "operations":{"GET":"api/load.json","POST":"api/order.json"}}
+        ]
+    }} app.json $root
+    set site [::ttrek::web::host::open_app $config]
+} -body {
+    set get [send_request $site GET /orders/new%20book queryString tag=first&tag=second]
+    set headers [dict create origin $origin content-type application/x-www-form-urlencoded]
+    set post [send_request $site POST /orders/book headers $headers body count=4]
+    set invalid [send_request $site POST /orders/book headers $headers body count=0]
+    set validators [dict values [dict get $site validators]]
+    ::ttrek::web::host::close_site $site
+    unset site
+    list [dict get $get body] [dict get $post body] [dict get $invalid statusCode] \
+        [lmap cmd $validators {namespace which -command $cmd}]
+} -cleanup {
+    if {[info exists site]} {::ttrek::web::host::close_site $site}
+    ::tcltest::makeFile $app app.json $root
+} -result {{{new book} {first second} 0} {book {} 4} 400 {{} {}}}
+
+test app-invalid {reject non-app handlers, arbitrary hooks, conflicting routes and unconfigured access} -body {
+    set bad {}
+    foreach map {
+        {::app::home ::open}
+        {::app::home ::app::missing}
+        {{"handler":["::app::home"]} {"handler":["::app::home","extra"]}}
+        {{"handler":["::app::home"]} {"handler":["::app::home"],"enter_proc":["::other::hook"]}}
+        {{"handler":["::app::home"]} {"handler":["::app::home"],"access":{"signedIn":true}}}
+        {{"id":"quote"} {"id":"home"}}
+        {api/quote.json api/../secret.json}
+        {{"methods":["GET"]} {"methods":["GET","GET"]}}
+    } {
+        ::tcltest::makeFile [string map $map $app] app.json $root
+        lappend bad [catch {::ttrek::web::host::open_app $config}]
+    }
+    set bad
+} -cleanup {
+    ::tcltest::makeFile $app app.json $root
+} -result {1 1 1 1 1 1 1 1}
+
+proc custom_executor {label site handler input params user write commands transactions finish} {
+    {*}$finish [list 200 text/plain [list $label $handler $write $transactions]]
+}
+
+test app-executor {the trusted executor owns the invocation and receives the finalizer} -setup {
+    set site [::ttrek::web::host::open_app [dict replace $config executor {custom_executor external}]]
+} -body {
+    dict get [send_request $site GET /] body
+} -cleanup {
+    ::ttrek::web::host::close_site $site
+} -result {external ::app::home 0 request}
+
+test app-account {route access, permission, origin and CSRF guard writes and errors roll them back} -setup {
+    ::tcltest::makeFile {{
+        "format":"ttrek-web-app/1","mounts":[{"package":"ttrek-web-user","prefix":"/accounts"}],
+        "routes":[
+            {"id":"account","summary":"Account","methods":["GET"],"path":"/who","handler":["::app::account"],"access":{"signedIn":true}},
+            {"id":"admin","summary":"Admin","methods":["GET"],"path":"/admin","handler":["::app::account"],"access":{"permission":"admin"}},
+            {"id":"save","summary":"Save","methods":["POST"],"path":"/write/:result","handler":["::app::write"],"access":{"signedIn":true}}
+        ]
+    }} app.json $root
+    set site [::ttrek::web::host::open_app [dict replace $config data_directory [file join $root accounts]]]
+    set auth [dict get $site auth]
+    set store [dict get $auth -store]
+    set email member@example.test
+    ::ttrek::web::user::activate_registration $store [dict create id member \
+        email_key [::ttrek::web::user::email_key $store $email] email [::ttrek::web::user::seal $store $email [list email member]] \
+        password {} username {} first_name {} last_name {} display_name {} created_at [clock seconds]]
+    set session [::ttrek::web::user::new_session $store auth member]
+    set issued [::ttrek::web::user::set_cookie $auth {} $session]
+    set cookie [lindex [split [dict get $issued headers Set-Cookie] {;}] 0]
+    set headers [dict create origin $origin content-type application/x-www-form-urlencoded cookie $cookie]
+} -body {
+    set unauth [send_request $site GET /who]
+    set denied [send_request $site GET /admin headers $headers]
+    lassign [dict get [send_request $site GET /who headers $headers] body] uid emailVisible csrf
+    set invalid [send_request $site POST /write/save headers $headers body csrf=invalid]
+    set form "csrf=[::twebserver::encode_uri_component $csrf]"
+    set result [send_request $site POST /write/save headers $headers body $form]
+    set failure [catch {send_request $site POST /write/abort headers $headers body $form}]
+    set rows [dict get [::tpersist::db_execute [dict get $site db] [::tpersist::db_select items]] rows]
+    list [dict get $unauth statusCode] [dict get $denied statusCode] $uid $emailVisible \
+        [dict get $invalid statusCode] [dict get $result body] $failure [llength $rows]
+} -cleanup {
+    ::ttrek::web::host::close_site $site
+} -result {401 403 member 0 403 saved 1 1}
+
+::tcltest::removeDirectory $root
+set failed $::tcltest::numTests(Failed)
+::tcltest::cleanupTests
+if {$failed} {exit 1}

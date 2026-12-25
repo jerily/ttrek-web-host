@@ -1,0 +1,821 @@
+package require tcltest
+package require -exact ttrek-web-host 0.3.10
+namespace import ::tcltest::test
+
+# A second standalone application with a public route, no account or payment mounts.
+set root [::tcltest::makeDirectory host-app]
+file mkdir [file join $root library]
+::tcltest::makeFile {
+    proc ::app::home {request params user} {
+        set q [persist db_select cards -columns title]
+        set rows [dict get [persist db_execute $q] rows]
+        if {[dict exists $request csrf]} {error "Unexpected request token"}
+        respond 200 [list [dict get $request action] [llength $rows] [info commands open] [info commands accounts]]
+    }
+    proc ::app::theme {request params user} {
+        respond 200 [list [prefs get theme] [prefs exists theme] [dict exists $request headers]]
+    }
+    proc ::app::remember {request params user} {
+        prefs set theme dark
+        prefs apply
+        respond [dict get $params status] complete
+    }
+    proc ::app::exercise {request params user} {
+        switch -- $request {
+            isolation {
+                set before [info exists ::previous]
+                set ::previous 1
+                list $before [info commands package] [info commands ::tpersist::*] [info commands atomic]
+            }
+            rollback {atomic [list ::app::abort]}
+            abort {::app::abort}
+            invalid {
+                persist db_execute [persist db_values [persist db_insert cards] {title discarded}]
+                return invalid
+            }
+            search {
+                set q [persist db_select [persist db_table cards -as c] -expr {title, MATCH_SCORE(c.search, :q) AS score}]
+                set q [persist db_where $q -expr {search MATCH :q}]
+                set q [persist db_order_by $q -expr {score DESC, id ASC}]
+                set titles {}
+                persist db_foreach_row row $q -params {q linen} {lappend titles [dict get $row title]}
+                return $titles
+            }
+            catalog {persist db_tables}
+            support {support_id properties -prefix P -short}
+            private-counter {persist db_execute [persist db_select ttrek_support_id_sequences]}
+            disallowed {persist db_execute [persist db_select other_app]}
+            write {persist db_execute [persist db_values [persist db_insert cards] {title write}]}
+        }
+    }
+    proc ::app::abort {} {
+        persist db_execute [persist db_values [persist db_insert cards] {title discarded}]
+        error "abort"
+    }
+} library/cards.tcl $root
+::tcltest::makeFile {{
+    "version":1, "tables":[{"name":"cards","columns":{"id":{"type":"integer","primary_key":true},"title":{"type":"text"}},"virtual":{"search":{"type":"fulltext","document_id":"id","columns":["title"]}}}]
+}} cards.json $root
+set app [dict create root $root package cards database cards.sqlite3 modules cards schema cards.json \
+    public home routes {GET / home} handler ::app::home]
+set site [::ttrek::web::host::open_site $app [dict create data_directory [file join $root data] origin http://localhost] true]
+set db [dict get $site db]
+set runtime [dict get $site runtime]
+proc exercise {name {write false}} {
+    ::ttrek::web::host::run $::runtime ::app::exercise $name {} {} $::db $write
+}
+
+test private-account-mount {only opaque credentials reach the site, dependent mounts and route bindings} -setup {
+    set bundle [dict create aead [::tink::aead::create_keyset AES256_GCM] mac [::tink::mac::create_keyset HMAC_SHA256] email_hash_salt private-email-salt]
+    proc prepare_account_test {token demo initialize} {
+        if {$token ne "private-setup-value" || [string first $token $demo] >= 0} {error "Setup callback escaped"}
+        return $demo
+    }
+    set spec [dict replace $app accounts_enabled true account_home / title Test \
+        prepare_site [list prepare_account_test private-setup-value] local_defaults {user {google_client_secret private-default}}]
+    set settings [dict create data_directory [file join $root account-test] origin https://community.test local true \
+        email_from {} email_region {} groups {} account_keys $bundle enabled_flows password-login,google \
+        google_client_id fake-client google_redirect_uri https://community.test/user/google/callback \
+        google_client_secret private-google-secret mount_entries {{package ttrek-web-address-book prefix /addresses}}]
+    set demo [::ttrek::web::host::open_site $spec $settings true]
+} -body {
+    set router [dict get $demo router]
+    set page [$router dispatch {method GET httpMethod GET path /user/login headers {host community.test}} {}]
+    set exposed [list $demo $page [$router match GET /user/login] [$router match GET /addresses]]
+    foreach value [list private-google-secret private-default private-setup-value {*}[dict values $bundle]] {
+        if {[string first $value $exposed] >= 0} {error "Private input escaped the standalone mount"}
+    }
+    list [dict get $page statusCode] [string match */user/google/start* [dict get $page body]] \
+        [dict exists $demo auth -secret_config] [dict exists $demo store -config email_hash_salt] \
+        [llength [dict get $demo auth -owned-keys]] [dict exists $demo mounts ttrek-web-address-book service]
+} -cleanup {
+    if {[info exists demo]} {::ttrek::web::host::close_site $demo; unset demo}
+    rename prepare_account_test {}
+} -result {200 1 0 0 2 1}
+
+test private-startup-failure {the master and worker error traces omit launcher credentials} -setup {
+    set bootstrap [::tcltest::makeFile {
+        proc ::fail_open {config initialize} {error "failed during worker startup"}
+    } startup.tcl $root]
+} -body {
+    set spec [dict create prepare_site {::prepare PRIVATE_VALUE} root $root]
+    set private {stripe_secret_key PRIVATE_VALUE}
+    set result [list [catch {::ttrek::web::host::open_site $spec $private true} message details] \
+        [string match *PRIVATE_VALUE* [dict get $details -errorinfo]]]
+    set script [::ttrek::web::host::worker_script $bootstrap ::fail_open $private]
+    catch {eval $script} message details
+    lappend result $message [string match *PRIVATE_VALUE* [dict get $details -errorinfo]] \
+        [info exists ::ttrek::web::host::startup]
+} -cleanup {rename ::fail_open {}} -result {1 0 {failed during worker startup} 0 0}
+
+test stripe-listener-startup {only a mounted local test webhook gets a copyable command with a literal key reference} -body {
+    set router [::tpathexp::router]
+    try {
+        set config [dict create origin http://localhost:8217 local true mode test \
+            mount_entries {{package ttrek-web-payments prefix /pay}}]
+        set local [dict create config $config router $router payments fixture]
+        set plain {Shop is listening at http://localhost:8217}
+        set missing [::ttrek::web::host::startup_message Shop $local]
+        $router add POST /pay/webhook {::ttrek::web::payments::dispatch fixture webhook}
+        set message [::ttrek::web::host::startup_message Shop $local]
+        set command {STRIPE_API_KEY="$STRIPE_SECRET_KEY" stripe listen --forward-to http://localhost:8217/pay/webhook}
+        set matches [list [expr {[string trim [lindex [split $message \n] 2]] eq $command}] [expr {$missing eq $plain}]]
+        foreach other [list [dict remove $local payments] [dict replace $local config [dict replace $config local false]] \
+            [dict replace $local config [dict replace $config mode live]]] {
+            lappend matches [expr {[::ttrek::web::host::startup_message Shop $other] eq $plain}]
+        }
+        set matches
+    } finally {$router destroy}
+} -result {1 1 1 1 1}
+
+test support-id {allocation follows the write scope and keeps counters private} -body {
+    set other [dict replace $runtime appScope another-app]
+    list [catch {exercise support}] [exercise support true] \
+        [catch {::ttrek::web::host::run $runtime ::app::exercise support {} {} $db true {} {} scoped}] \
+        [::ttrek::web::host::run $other ::app::exercise support {} {} $db true] \
+        [catch {exercise private-counter true}] [exercise support true]
+} -result {1 P-1000 1 P-1000 1 P-1001}
+
+test public-app {ordinary router dispatch executes a safe handler with a 100-row page} -body {
+    for {set i 0} {$i < 101} {incr i} {exercise write true}
+    set response [[dict get $site router] dispatch {method GET path /} {}]
+    list [dict get $response statusCode] [dict get $response body]
+} -result {200 {home 100 {} {}}}
+
+test host-reserved {downloaded manifests cannot select operational middleware} -setup {
+    set testRoot [::tcltest::makeDirectory reserved-packages]
+} -body {
+    set results {}
+    foreach package {ttrek-web-reqmon ttrek-web-ratelimit} {
+        set path [::tcltest::makeFile [format {{"mounts":[{"package":"%s","prefix":"/ops"}]}} $package] app.json $testRoot]
+        set state {config {assetBundles {}}}
+        set program {}
+        foreach script {{::ttrek::web::host::composition $path {}}
+                        {::ttrek::web::host::open_revision state program [dict create root $testRoot]}} {
+            lappend results [catch $script msg] [expr {$msg eq "$package is reserved for the host"}]
+        }
+    }
+    set results
+} -cleanup {::tcltest::removeDirectory reserved-packages} -result {1 1 1 1 1 1 1 1}
+
+test host-cache {a launcher controls the endpoint, app id and each of the three scopes} -setup {
+    set config [dict create data_directory [file join $root data] origin http://localhost valkey {app_id 42 path unused}]
+    set scoped [::ttrek::web::host::open_site $app $config false]
+} -body {
+    set bindings [::ttrek::web::host::bindings $scoped {} {} {} {} false]
+    list [dict exists $scoped config valkey] [lindex [dict get $bindings cache] 2] \
+        [lindex [dict get $scoped cache m] 2] [lindex [dict get $scoped cache r] 2]
+} -cleanup {::ttrek::web::host::close_site $scoped} -result {0 1a:a: 1a:m: 1a:r:}
+
+test bundle-revision {standalone downloads resolve and serve their pinned module without a build} -setup {
+    set bundleRoot [::tcltest::makeDirectory bundle-app]
+    file mkdir [file join $bundleRoot library] [file join $bundleRoot templates]
+    ::tcltest::makeFile {{"mounts":[],"assetBundles":["markdown-editor"]}} app.json $bundleRoot
+    set version [dict get [::ttrek::web::components::catalog] version]
+    ::tcltest::makeFile [format {{"dependencies":{"ttrek-web-components":"=%s"}}} $version] ttrek.json $bundleRoot
+    ::tcltest::makeFile {proc ::app::editor {request params user} {
+        asset use markdown-editor
+        render form.jinja {}
+    }} library/page.tcl $bundleRoot
+    ::tcltest::makeFile {{% include "page-assets.jinja" %}<textarea data-markdown-editor></textarea>} templates/form.jinja $bundleRoot
+    set bundleApp [dict create root $bundleRoot package bundles database app.sqlite3 modules page \
+        public form routes {GET / form} handler ::app::editor]
+    set config [dict create data_directory [file join $bundleRoot state] origin http://localhost]
+    set bundleSite [::ttrek::web::host::open_site $bundleApp $config true]
+} -body {
+    set router [dict get $bundleSite router]
+    set bundle [::ttrek::web::components::with_version $version {::ttrek::web::components::resolve markdown-editor}]
+    set url [dict get $bundle module]
+    set html [dict get [$router dispatch {method GET path /}] body]
+    set get [::ttrek::web::host::dispatch_request $bundleSite [dict create method GET path $url] {}]
+    ::tcltest::makeFile {{"dependencies":{"ttrek-web-components":"=999.0.0"}}} ttrek.json $bundleRoot
+    list [expr {[string first $url $html] >= 0}] [expr {[string first [lindex [dict get $bundle css] 0] $html] >= 0}] \
+        [dict get $get statusCode] [expr {[binary decode base64 [dict get $get body]] eq \
+        [dict get [::ttrek::web::components::with_version $version {::ttrek::web::components::asset [file tail $url]}] body]}] \
+        [catch {::ttrek::web::host::open_site $bundleApp $config false} message] [string match {*999.0.0*} $message]
+} -cleanup {
+    ::ttrek::web::host::close_site $bundleSite
+    ::tcltest::removeDirectory bundle-app
+} -result {1 1 200 1 1 1}
+
+test page-assets-without-bundles {standalone masters can render a raw stylesheet without a catalog selection} -setup {
+    set assetRoot [::tcltest::makeDirectory plain-asset-app]
+    file mkdir [file join $assetRoot library] [file join $assetRoot templates]
+    ::tcltest::makeFile {{"mounts":[]}} app.json $assetRoot
+    ::tcltest::makeFile {proc ::app::home {request params user} {
+        asset add theme /theme.css
+        render home.jinja {}
+    }} library/page.tcl $assetRoot
+    ::tcltest::makeFile {<head>{% include "page-assets.jinja" %}</head>} templates/home.jinja $assetRoot
+    set plainApp [dict create root $assetRoot package plain-assets database app.sqlite3 modules page \
+        public home routes {GET / home} handler ::app::home]
+    set plainSite [::ttrek::web::host::open_site $plainApp [dict create data_directory [file join $assetRoot state] origin http://localhost] true]
+} -body {
+    set response [[dict get $plainSite router] dispatch {method GET path /}]
+    list [dict get $plainSite config assetBundles] [dict exists $plainSite templates page-assets.jinja] \
+        [dict get $response statusCode] [string match {*<link rel="stylesheet" href="/theme.css">*} [dict get $response body]]
+} -cleanup {
+    ::ttrek::web::host::close_site $plainSite
+    ::tcltest::removeDirectory plain-asset-app
+} -result {{} 1 200 1}
+
+test registered-files {a standalone app binds file lookup without images and keeps local files usable} -setup {
+    set assetRoot [::tcltest::makeDirectory cdn-app]
+    foreach dir {library templates public} {file mkdir [file join $assetRoot $dir]}
+    ::tcltest::makeFile {{"mounts":[],"cdn":{"files":["public/theme.css"]}}} app.json $assetRoot
+    ::tcltest::makeFile {body {color: green}} public/theme.css $assetRoot
+    ::tcltest::makeFile {proc ::app::home {request params user} {
+        asset add theme /theme.css
+        if {![catch {cdn get_file_url public/unknown.css}]} {error "Undeclared URL"}
+        render home.jinja [dict create href [list S [cdn get_file_url public/theme.css]]]
+    }} library/page.tcl $assetRoot
+    ::tcltest::makeFile {{% include "page-assets.jinja" %}|{{ href }}|{{ ttrek_cdn['public/theme.css'] }}} templates/home.jinja $assetRoot
+    set cdnApp [dict create root $assetRoot package file-assets database app.sqlite3 modules page \
+        public home routes {GET / home} handler ::app::home]
+    set config [dict create data_directory [file join $assetRoot state] origin http://localhost]
+    set localSite [::ttrek::web::host::open_site $cdnApp $config true]
+    set prefix v1/live/task_[string repeat A 27]/task_[string repeat B 27]
+    dict set config cdn [dict create origin http://d1.localhost:3119 appPrefix $prefix]
+    set remoteSite [::ttrek::web::host::open_site $cdnApp $config false]
+} -body {
+    set result {}
+    foreach instance [list $localSite $remoteSite $localSite] expected [list /theme.css http://d1.localhost:3119/$prefix/public/theme.css /theme.css] {
+        set router [dict get $instance router]
+        set html [dict get [$router dispatch {method GET path /}] body]
+        lappend result [expr {[string first "href=\"$expected\"" $html] >= 0 && [string first "|$expected|$expected" $html] >= 0}]
+    }
+    set get [$router dispatch {method GET path /theme.css}]
+    set head [$router dispatch {method HEAD path /theme.css}]
+    lappend result [string trim [dict get $get body]] [dict get $head body] [dict get $head headers content-type]
+} -cleanup {
+    ::ttrek::web::host::close_site $localSite
+    ::ttrek::web::host::close_site $remoteSite
+    ::tcltest::removeDirectory cdn-app
+} -result {1 1 1 {body {color: green}} {} text/css}
+
+test standalone-icons {unmounted app uses the inline widget, icon_url macro, and same-origin assets} -setup {
+    set iconRoot [::tcltest::makeDirectory icon-app]
+    file mkdir [file join $iconRoot library] [file join $iconRoot templates]
+    ::tcltest::makeFile {{"mounts":[],"assetBundles":["lucide-icons","heroicons"]}} app.json $iconRoot
+    ::tcltest::makeFile {proc ::app::home {request params user} {
+        set plan [widget collect {icons/inline {name heroicons/20/solid/check} done}]
+        render home.jinja [dict create key {S lucide/calendar} url [list S [asset icon lucide/calendar]]] -widgets $plan
+    }} library/page.tcl $iconRoot
+    ::tcltest::makeFile {{% include "widgets.jinja" %}{% include "icons.jinja" %}<img src="{{ icon_url(key) }}" data-url="{{ url }}">{{ widget("done") }}} templates/home.jinja $iconRoot
+    set iconApp [dict create root $iconRoot package icons database app.sqlite3 modules page public home routes {GET / home} handler ::app::home]
+    set iconSite [::ttrek::web::host::open_site $iconApp [dict create data_directory [file join $iconRoot state] origin http://localhost] true]
+} -body {
+    set iconRouter [dict get $iconSite router]
+    set iconUrl [::ttrek::web::components::icon lucide/calendar]
+    set iconResponse [$iconRouter dispatch {method GET path /}]
+    set iconHtml [dict get $iconResponse body]
+    set iconGet [$iconRouter dispatch [dict create method GET path $iconUrl]]
+    set iconHead [$iconRouter dispatch [dict create method HEAD path $iconUrl]]
+    list [dict get $iconResponse statusCode] [expr {[string first "src=\"$iconUrl\" data-url=\"$iconUrl\"" $iconHtml] >= 0}] \
+        [string match {*<svg *aria-hidden="true"*} $iconHtml] [dict get $iconGet headers content-type] \
+        [string match *<svg* [binary decode base64 [dict get $iconGet body]]] [dict get $iconHead body]
+} -cleanup {
+    ::ttrek::web::host::close_site $iconSite
+    ::tcltest::removeDirectory icon-app
+} -result {200 1 1 image/svg+xml 1 {}}
+
+test bundled-image {manifest key resolves offline and only its declared width can be served} -setup {
+    set photoRoot [::tcltest::makeDirectory image-app]
+    set digest [string repeat a 64]
+    file mkdir [file join $photoRoot library]
+    file mkdir [file join $photoRoot ttrek-export images $digest]
+    ::tcltest::makeFile [format {{"hero":"%s"}} $digest] ttrek-images.json $photoRoot
+    ::tcltest::makeFile {{"images":{"hero":{"id":"extimg_000000000000000000000000000","widths":[1]}}}} app.json $photoRoot
+    ::tcltest::makeFile {proc ::app::image {request params user} {respond 200 [cdn get_image_url hero 1]}} library/page.tcl $photoRoot
+    set bytes [binary decode base64 UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=]
+    set fd [open [file join $photoRoot ttrek-export images $digest 1.webp] wb]
+    try {puts -nonewline $fd $bytes} finally {close $fd}
+    set photoApp [dict create root $photoRoot package photo database photo.sqlite3 modules page \
+        public home routes {GET / home} handler ::app::image]
+    set photoSite [::ttrek::web::host::open_site $photoApp [dict create data_directory [file join $photoRoot state] origin http://localhost] true]
+} -body {
+    set router [dict get $photoSite router]
+    set url [dict get [$router dispatch {method GET path /} {}] body]
+    set get [$router dispatch [dict create method GET path $url] {}]
+    set head [$router dispatch [dict create method HEAD path $url] {}]
+    list [expr {$url eq "/_ttrek/images/$digest/1.webp"}] [dict get $get headers content-type] \
+        [expr {[binary decode base64 [dict get $get body]] eq $bytes}] [dict get $head body] \
+        [dict get [$router dispatch [dict create method GET path /_ttrek/images/$digest/2.webp] {}] statusCode]
+} -cleanup {
+    ::ttrek::web::host::close_site $photoSite
+    ::tcltest::removeDirectory image-app
+} -result {1 image/webp 1 {} 404}
+
+test standalone-route-interpreter {each router dispatch uses a fresh Tcl safe interpreter} -setup {
+    set children {}
+    set observe [list apply {{command code child operation} {
+        if {$code == 0} {
+            lappend ::children [list [interp issafe $child] [interp eval $child {info exists ::visited}]]
+            interp eval $child {set ::visited true}
+        }
+    }}]
+    trace add execution ::ttrek::web::host::app_interp leave $observe
+} -body {
+    set router [dict get $site router]
+    $router dispatch {method GET path /} {}
+    $router dispatch {method GET path /} {}
+    set children
+} -cleanup {
+    trace remove execution ::ttrek::web::host::app_interp leave $observe
+} -result {{1 0} {1 0}}
+
+test persist-callbacks {only validated logical operations reach the supplied executor} -body {
+    set tables [dict get $runtime tables]
+    set callbacks [dict create db_execute list db_increment list db_dialect {string cat fixture}]
+    set broker [list ::ttrek::web::host::persist_with $tables]
+    set query [::tpersist::db_select cards -columns title]
+    lassign [{*}$broker false $callbacks db_execute $query -params {}] resolved option params
+    list [dict get $resolved columns] [dict get $resolved limit] $option $params \
+        [{*}$broker false $callbacks db_dialect] \
+        [catch {{*}$broker false $callbacks db_increment cards {} id} message opts] [dict get $opts -errorcode] \
+        [catch {{*}$broker true $callbacks db_execute [::tpersist::db_select other_app]} message opts] [dict get $opts -errorcode]
+} -result {{{node col name title table cards}} 100 -params {} fixture 1 {TTREK DATA 403} 1 {TTREK DATA 400}}
+
+test cte-broker {only visible outputs of each scoped CTE become columns of the next query} -body {
+    set tables [dict get $runtime tables]
+    set source [::tpersist::db_select cards -expr {title AS heading, id}]
+    set first [::tpersist::db_cte chosen $source -columns {text key}]
+    set second [::tpersist::db_cte result [::tpersist::db_select chosen -columns text]]
+    set q [::tpersist::db_with [::tpersist::db_select result] [list $first $second]]
+    set bound [::ttrek::web::host::statement $tables false $q]
+    set bodies [lmap c [dict get $bound with] {dict get $c query}]
+    list [::ttrek::web::host::result_columns $bound] [dict get $bound limit] \
+        [lmap b $bodies {dict exists $b limit}] [dict get [lindex [dict get [lindex $bodies 1] columns] 0] table]
+} -result {text 100 {0 0} chosen}
+
+test cte-computed-names {an inferred output name cannot change the meaning of an input sort column} -body {
+    set tables [dict get $runtime tables]
+    dict set tables cards columns column_1 {type integer}
+    set source [::tpersist::db_order_by [::tpersist::db_select cards -expr {9}] -expr {column_1}]
+    set query [::tpersist::db_with [::tpersist::db_select c] [list [::tpersist::db_cte c $source]]]
+    set bound [::ttrek::web::host::statement $tables false $query]
+    set definition [dict get [lindex [dict get $bound with] 0] query]
+    list [::ttrek::web::host::result_columns $bound] [dict get [lindex [dict get $definition order_by] 0] table]
+} -result {column_1 cards}
+
+test cte-recursive {the seed supplies the shape for self-reference and compound ordering uses output names} -body {
+    set tables [dict get $runtime tables]
+    set seed [::tpersist::db_select -expr {1 AS n}]
+    set step [::tpersist::db_where [::tpersist::db_select series -expr {n + 1}] -expr {n < 3}]
+    set cte [::tpersist::db_cte series [::tpersist::db_union $seed $step -all]]
+    set body [::tpersist::db_union [::tpersist::db_select series] [::tpersist::db_select -expr {3 AS n}]]
+    set q [::tpersist::db_with [::tpersist::db_order_by $body -expr {n DESC}] [list $cte] -recursive]
+    set bound [::ttrek::web::host::statement $tables false $q]
+    list [::ttrek::web::host::result_columns $bound] [dict get [::tpersist::db_execute $db $bound] rows]
+} -result {n {{n 3} {n 2} {n 1}}}
+
+test cte-scoped-mapping {storage mapping sees only authorized physical SELECT sources throughout the tree} -body {
+    set tables [dict get $runtime tables]
+    set source [::tpersist::db_select cards -columns title]
+    set select [::tpersist::db_union $source $source -all]
+    set select [::tpersist::db_with [::tpersist::db_select c -columns title] [list [::tpersist::db_cte c $select]]]
+    set mapper [list apply {{table} {
+        dict set table alias [dict getdef $table alias [dict get $table name]]
+        dict set table name mapped_cards
+        return $table
+    }}]
+    set callbacks [dict create db_execute {list write} db_execute_select {list read} read_table $mapper]
+    lassign [::ttrek::web::host::persist_with $tables false $callbacks db_execute $select] type bound
+    set union [dict get [lindex [dict get $bound with] 0] query union]
+    set write [::ttrek::web::host::persist_with $tables true $callbacks db_execute [::tpersist::db_insert cards]]
+    list $type [dict get $bound table name] [dict get $union left table name] [dict get $union right table alias] \
+        [lindex $write 0] [dict get [lindex $write 1] table name]
+} -result {read c mapped_cards cards write cards}
+
+test cte-catalog-errors {unauthorized sources, fields and malformed SELECT shapes fail inside every scope} -body {
+    set tables [dict get $runtime tables]
+    set valid [::tpersist::db_select cards -columns id]
+    set outer [::tpersist::db_select c -columns id]
+    set errors {}
+    foreach inner [list [::tpersist::db_select undeclared] [::tpersist::db_select cards -columns unknown] \
+                        [::tpersist::db_union $valid [::tpersist::db_select undeclared]] \
+                        [dict replace $valid kind update] [dict replace $valid table [::tpersist::db_table cards -schema outside]]] {
+        # The broker also accepts dictionaries directly, so no builder can establish trust.
+        set q [dict replace $outer with [list [dict create name c query $inner]]]
+        catch {::ttrek::web::host::statement $tables true $q} msg opts
+        lappend errors [dict get $opts -errorcode]
+    }
+    set c [::tpersist::db_cte c $valid]
+    set forward [::tpersist::db_cte c [::tpersist::db_select later]]
+    set step [::tpersist::db_union $valid [::tpersist::db_select c -columns hidden]]
+    set invalid [list [::tpersist::db_with [::tpersist::db_select c -columns title] [list $c]] \
+        [::tpersist::db_with [::tpersist::db_select C] [list $c]] \
+        [::tpersist::db_with $outer [list $forward [::tpersist::db_cte later $valid]]] \
+        [::tpersist::db_with $outer [list [::tpersist::db_cte c $step]] -recursive] \
+        [dict replace $valid with [list [dict create name c query $valid]] hidden $valid]]
+    foreach q $invalid {
+        catch {::ttrek::web::host::statement $tables false $q} msg opts
+        lappend errors [dict get $opts -errorcode]
+    }
+    lsort -unique $errors
+} -result {{TTREK DATA 400}}
+
+test preference-route {a signed-out visitor chooses a theme and reads it on the next request} -setup {
+    file mkdir [file join $root etc]
+    ::tcltest::makeFile {{"theme":{"choices":["light","dark","system"],"default":"system"}}} etc/prefs.json $root
+    set manifest [::tcltest::makeFile {{"mounts":[{"package":"ttrek-web-prefs","id":"choices",
+        "prefix":"/settings/preferences","settings":{"prefs_max_age_days":30}}]}} prefs-app.json $root]
+    set config [dict merge [dict create data_directory [file join $root data] origin http://localhost] \
+        [::ttrek::web::host::composition $manifest {}]]
+    set preferenceSite [::ttrek::web::host::open_site [dict replace $app handler ::app::theme routes {GET / home POST / home}] $config false]
+    set router [dict get $preferenceSite router]
+    set post [dict create method POST path /settings/preferences headers {content-type application/x-www-form-urlencoded origin http://localhost} \
+        body {key=theme&value=dark&return_to=%2F}]
+} -body {
+    set initial [$router dispatch {method GET path /} {}]
+    set saved [$router dispatch $post {}]
+    set cookies [dict get $saved multiValueHeaders Set-Cookie]
+    set cookie [lindex [split [lindex $cookies 0] {;}] 0]
+    set after [$router dispatch [dict create method GET path / headers [dict create cookie "$cookie; unrelated=private"]] {}]
+    dict set post headers origin https://another.example
+    set rejected [$router dispatch $post {}]
+    dict set post headers origin http://localhost
+    dict set post path /
+    set ordinary [$router dispatch $post {}]
+    list [dict get $initial body] [dict get $saved statusCode] [dict get $saved headers location] \
+        [string match {*Max-Age=2592000*} [lindex $cookies 0]] [dict get $after body] \
+        [dict get $rejected statusCode] [dict get $ordinary statusCode]
+} -cleanup {
+    ::ttrek::web::host::close_site $preferenceSite
+} -result {{system 0 0} 303 / 1 {dark 1 0} 403 403}
+
+test preference-route-conflict {exact app POST routes cannot shadow or be shadowed by the preferences mount} -body {
+    set results {}
+    foreach methods {POST ANY {PUT POST} GET} {
+        set appRoutes [list $methods /prefs app_action ANY {/:path(.*)} fallback]
+        set router [::tpathexp::router]
+        try {
+            set collision [catch {::ttrek::web::host::routes [dict create prefs {-prefix /prefs} app [dict create routes $appRoutes]] $router} message]
+            lappend results [expr {$collision && $message eq "App route conflicts with the preferences endpoint: POST /prefs"}]
+            if {$methods eq "GET"} {lappend results [dict get [$router match POST /other] expression]}
+        } finally {$router destroy}
+    }
+    return $results
+} -result {1 1 1 0 /:path(.*)}
+
+test preference-handler {safe writes are finalized only for a successful validated handler result} -setup {
+    package require ttrek-web-prefs
+    set choices [::ttrek::web::prefs::definitions {{"theme":{"choices":["dark","light"]}}}]
+    set config [dict create -prefix /prefs -origin https://site.example -embedded false -definitions $choices]
+    set request {method POST path /settings headers {origin https://site.example}}
+} -body {
+    set cookies {}
+    foreach status {200 422} {
+        set state [::ttrek::web::prefs::begin $config $request]
+        try {
+            set mount {ttrek-web-prefs /prefs}
+            set commands {}
+            ::ttrek::web::adapters::bind commands $mount $mount ttrek-web-prefs $state
+            set finish [list ::ttrek::web::host::finish $site {id member} $request {} {} {} {} $state]
+            set response [::ttrek::web::host::invoke $site ::app::remember {} [dict create status $status] \
+                {id member} true $commands request $finish]
+            lappend cookies [dict exists $response multiValueHeaders Set-Cookie]
+        } finally {$state destroy}
+    }
+    return $cookies
+} -result {1 0}
+
+test fulltext-search {a safe handler filters and ranks declared virtual fields} -setup {
+    ::tpersist::db_execute $db [::tpersist::db_values [::tpersist::db_insert cards] {title linen}]
+} -body {
+    exercise search
+} -cleanup {
+    ::tpersist::db_execute $db [::tpersist::db_where [::tpersist::db_delete cards] -expr {title = 'linen'}]
+} -result linen
+
+test coalesce-columns {the read-only broker resolves all COALESCE arguments against the app schema} -body {
+    set tables [dict get $runtime tables]
+    set query [::ttrek::web::host::statement $tables false [::tpersist::db_select cards -expr {COALESCE(title, 'Untitled')}]]
+    set first [lindex [dict get [lindex [dict get $query columns] 0] items] 0]
+    set invalid [::tpersist::db_select cards -expr {COALESCE(title, private_title)}]
+    catch {::ttrek::web::host::statement $tables false $invalid} message options
+    list [dict get $first table] [dict get $options -errorcode]
+} -result {cards {TTREK DATA 400}}
+
+test fulltext-columns {search fields and ordinary columns have distinct validation rules} -body {
+    set errors {}
+    foreach text {{title MATCH :q} {other.search MATCH :q} {MATCH_SCORE(missing, :q)} {search}} {
+        set q [::tpersist::db_select cards -expr $text]
+        catch {::ttrek::web::host::statement [dict get $runtime tables] false $q} msg opts
+        lappend errors [dict get $opts -errorcode]
+    }
+    set errors
+} -result [lrepeat 4 {TTREK DATA 400}]
+
+test checkout-capabilities {standalone reservations require a grant and submission binds the buyer's checkout} -setup {
+    proc standalone_payment_fixture {op buyer args} {
+        if {$op in {setup_checkout offer_checkout}} {return [dict create id $::fixtureCheckout]}
+        return [list $op $buyer {*}$args]
+    }
+    set fixtureCheckout checkout_000000000000000000000000001
+    set card bill_000000000000000000000000001
+    set actions {offer_checkout setup_checkout checkout_submit}
+    set backend [list ::ttrek::web::host::payment_call standalone_payment_fixture member $actions]
+    package require ttrek-web-payments::handler
+    set reserve [list ::ttrek::web::payments::safe_interp_payments /billing {expr true} true [list {*}$backend {}]]
+    set submit [list ::ttrek::web::payments::safe_interp_payments /billing {expr true} \
+        {access true checkout_actions checkout_submit} [list {*}$backend $fixtureCheckout]]
+} -body {
+    set offer [{*}$reserve offer_checkout monthly]
+    set setup [{*}$reserve setup_checkout]
+    catch {{*}$reserve checkout_submit $fixtureCheckout $card} message missing
+    catch {{*}$submit checkout_submit checkout_000000000000000000000000002 $card} message other
+    list [dict get $offer id] [dict get $setup checkout_url] [{*}$submit checkout_submit $fixtureCheckout $card] \
+        [lindex [dict get $missing -errorcode] end] [lindex [dict get $other -errorcode] end]
+} -cleanup {rename standalone_payment_fixture {}} -result {checkout_000000000000000000000000001 /billing/orders/checkout_000000000000000000000000001 {submit member checkout_000000000000000000000000001 bill_000000000000000000000000001} 403 404}
+
+test saved-card-capability {expiry edits require the route grant and bind to the signed-in buyer} -body {
+    set card bill_000000000000000000000000001
+    set invoke ::ttrek::web::host::payment_call
+    catch {$invoke list buyer {} {} update_card_expiry $card 8 2099} msg denied
+    list [lindex [dict get $denied -errorcode] end] \
+        [$invoke list buyer update_card_expiry {} update_card_expiry $card 8 2099]
+} -result {403 {update_card_expiry buyer bill_000000000000000000000000001 8 2099}}
+
+test isolation {request state and write capabilities are invocation-local} -body {
+    list [exercise isolation true] [exercise isolation]
+} -result {{0 {} {} atomic} {0 {} {} {}}}
+
+test layout-persist {a POST layout sees the edit and native layouts read the same declared table} -body {
+    set layoutRuntime $runtime
+    dict set layoutRuntime templates page.jinja {{{ layout.title }}}
+    dict set layoutRuntime pageProviders page.jinja ::app::layout
+    dict append layoutRuntime source {
+        proc ::app::edit {request params user} {
+            persist db_execute [persist db_values [persist db_insert cards] {title renamed}]
+            render page.jinja {}
+        }
+        proc ::app::layout {request params user} {
+            if {![catch {persist db_execute [persist db_delete cards]}]} {error "Writable layout"}
+            if {![catch {persist db_increment cards {} id}]} {error "Writable counter"}
+            if {![catch {persist db_execute [persist db_select other_app]}]} {error "Undeclared table"}
+            set q [persist db_where [persist db_select cards] -expr {title='renamed'}]
+            persist db_foreach_row row $q {set title [dict get $row title]}
+            dict create fields [dict create title [list S $title]]
+        }
+    }
+    set page [::ttrek::web::host::run $layoutRuntime ::app::edit {method POST} {} {} $db true]
+    set layout [::ttrek::web::host::run_layout $layoutRuntime $db ::app::layout {method GET} {} {} {}]
+    list [lindex $page 2] [dict get $layout fields title]
+} -cleanup {
+    ::tpersist::db_execute $db [::tpersist::db_where [::tpersist::db_delete cards] -expr {title='renamed'}]
+} -result {renamed {S renamed}}
+
+test schema-access {only declared tables are visible and reads cannot mutate them} -body {
+    list [exercise catalog] [catch {exercise disallowed} msg opts] [dict get $opts -errorcode] \
+        [catch {exercise write} msg opts] [dict get $opts -errorcode]
+} -result {cards 1 {TTREK DATA 400} 1 {TTREK DATA 403}}
+
+test multiple-schemas {an ordered schema list provisions all tables and exposes them in the safe handler} -setup {
+    set schemaRoot [::tcltest::makeDirectory multi-schema-app]
+    file mkdir [file join $schemaRoot sql] [file join $schemaRoot library]
+    file copy [file join $root library cards.tcl] [file join $schemaRoot library cards.tcl]
+    file copy [file join $root cards.json] [file join $schemaRoot sql {01 cards.json}]
+    ::tcltest::makeFile {{"version":1,"tables":[{"name":"labels","columns":{
+        "id":{"type":"integer","primary_key":true},"card_id":{"type":"integer","not_null":true}},
+        "foreign_keys":[{"columns":["card_id"],"table":"cards","referenced_columns":["id"]}]}]}} sql/02-labels.json $schemaRoot
+    set multiApp [dict replace [dict remove $app schema] root $schemaRoot schemas [list {sql/01 cards.json} sql/02-labels.json]]
+    set multiConfig [dict create data_directory [file join $schemaRoot store] origin http://localhost]
+    set multiSite [::ttrek::web::host::open_site $multiApp $multiConfig true]
+} -body {
+    set conn [dict get $multiSite db]
+    set rt [dict get $multiSite runtime]
+    set handlerTables [::ttrek::web::host::run $rt ::app::exercise catalog {} {} $conn]
+    set row [::tpersist::db_values [::tpersist::db_insert labels] {id 1 card_id 9}]
+    set fkError [catch {::tpersist::db_execute $conn $row}]
+    ::tpersist::db_execute $conn [::tpersist::db_values [::tpersist::db_insert cards] {id 9 title leaf}]
+    ::tpersist::db_execute $conn $row
+    set singular [dict replace [dict remove $multiApp schemas] schema {sql/01 cards.json}]
+    list $handlerTables $fkError [dict keys [dict get [::ttrek::web::host::app_runtime $singular {}] tables]] \
+        [catch {::ttrek::web::host::app_runtime [dict merge $multiApp [dict create schema cards.json]] {}}]
+} -cleanup {
+    if {[info exists multiSite]} {::ttrek::web::host::close_site $multiSite}
+    ::tcltest::removeDirectory multi-schema-app
+} -result {{cards labels} 1 cards 1}
+
+test multiple-schemas-rollback {failed additive migration rolls back earlier schema files} -setup {
+    set schemaRoot [::tcltest::makeDirectory multi-schema-fail]
+    file mkdir [file join $schemaRoot sql] [file join $schemaRoot library] [file join $schemaRoot store]
+    file copy [file join $root library cards.tcl] [file join $schemaRoot library cards.tcl]
+    file copy [file join $root cards.json] [file join $schemaRoot sql first.json]
+    ::tcltest::makeFile {{"version":1,"tables":[{"name":"existing","columns":{
+        "id":{"type":"integer","primary_key":true},"title":{"type":"text","not_null":true}}}]}} sql/fail.json $schemaRoot
+    set dbPath [file join $schemaRoot store legacy.sqlite3]
+    set legacy [::tpersist::db_connect -database $dbPath -autobegin false]
+    ::tpersist::db_create_table $legacy [::tpersist::db_define_table existing {id {type integer primary_key true}}]
+    ::tpersist::db_execute $legacy [::tpersist::db_values [::tpersist::db_insert existing] {id 1}]
+    set upgrade [dict replace [dict remove $app schema] root $schemaRoot schemas {sql/first.json sql/fail.json} database legacy.sqlite3]
+} -body {
+    set failed [catch {::ttrek::web::host::open_site $upgrade [dict create data_directory [file join $schemaRoot store] origin http://localhost] true}]
+    list $failed [::tpersist::db_tables $legacy] [dict get [::tpersist::db_execute $legacy [::tpersist::db_select existing]] rows]
+} -cleanup {
+    ::tpersist::db_disconnect $legacy
+    ::tcltest::removeDirectory multi-schema-fail
+} -result {1 existing {{id 1}}}
+
+test reserved-preset-receipts {a declared receipt table or index fails before app DDL} -setup {
+    set schemaRoot [::tcltest::makeDirectory reserved-pack-app]
+    file mkdir [file join $schemaRoot sql] [file join $schemaRoot library]
+    file copy [file join $root library cards.tcl] [file join $schemaRoot library cards.tcl]
+    ::tcltest::makeFile {{"presets":{"example":{}}}} app.json $schemaRoot
+    set reservedApp [dict replace [dict remove $app schema] root $schemaRoot]
+    set reservedConfig [dict create data_directory [file join $schemaRoot store] origin http://localhost]
+} -body {
+    set result {}
+    foreach {file declaration} {
+        tables {{"version":1,"tables":[{"name":"Ttrek_Preset_Receipts","columns":{"id":{"type":"integer"}}}]}}
+        indexes {{"version":1,"tables":[{"name":"test","columns":{"id":{"type":"integer"}},"indexes":[{"name":"ttrek_preset_receipts","columns":["id"]}]}]}}
+    } {
+        ::tcltest::makeFile $declaration sql/$file.json $schemaRoot
+        dict set reservedApp schemas [list sql/$file.json]
+        set rejected [catch {::ttrek::web::host::open_site $reservedApp $reservedConfig true} message]
+        lappend result $rejected [string match {*reserve ttrek_preset_receipts*} $message]
+    }
+    set conn [::tpersist::db_connect -database [file join $schemaRoot store cards.sqlite3] -autobegin false]
+    try {lappend result [::tpersist::db_tables $conn]} finally {::tpersist::db_disconnect $conn}
+    set result
+} -cleanup {::tcltest::removeDirectory reserved-pack-app} -result {1 1 1 1 {}}
+
+test response-accepted {queued work can return 202 with text or JSON} -body {
+    set text [::ttrek::web::host::response [::ttrek::web::adapters::respond 202 queued]]
+    set json [::ttrek::web::host::response [::ttrek::web::adapters::respond_json 202 {M {queued {BOOL true}}}]]
+    list [dict get $text statusCode] [dict get $text body] [dict get $json statusCode] [dict get $json body]
+} -result {202 queued 202 {{"queued":true}}}
+
+test response-status {report the rejected handler status} -body {
+    ::ttrek::web::host::response {999 text/plain invalid}
+} -returnCodes error -result {Response status must be 200, 201, 202, 204, 400, 401, 403, 404, 409 or 422 (got "999")}
+
+test rollback {a failed child operation rolls back writes on the borrowed connection} -body {
+    set failures [list [catch {exercise rollback true}] [catch {exercise abort true}]]
+    lappend failures [catch {::ttrek::web::host::run $runtime ::app::exercise write {} {} $db true {} {} scoped}]
+    lappend failures [catch {::ttrek::web::host::run $runtime ::app::exercise invalid {} {} $db true {} {} request ::ttrek::web::host::response}]
+    set q [::tpersist::db_where [::tpersist::db_select cards] -expr {title='discarded'}]
+    list $failures [dict get [::tpersist::db_execute $db $q] rows]
+} -result {{1 1 1 1} {}}
+
+test database-config {connection options travel separately from the HTTP listener} -setup {
+    file mkdir [file join $root etc]
+    ::tcltest::makeFile {[site]
+origin = http://localhost
+listen_host = 127.0.0.1
+port = 8080
+data_directory = data
+[database]
+dialect = sqlite
+path = original.sqlite3} etc/config.ini $root
+    set override [::tcltest::makeFile {[database]
+dialect = postgresql
+port = 5433
+database = cards
+user = reader
+password = fixture} override.ini $root]
+} -body {
+    set config [::ttrek::web::host::configuration $app $override]
+    set options [::ttrek::web::host::database_options $app $config false]
+    list [dict get $config port] $options
+} -result {8080 {db_dialect postgresql postgresql {-port 5433 -database cards -user reader -password fixture}}}
+
+test named-mount-config {overrides match explicit IDs and retain other JSON fields} -setup {
+    set manifest [::tcltest::makeFile {{"mounts":[
+        {"package":"ttrek-web-user","prefix":"/user","id":"accounts",
+         "settings":{"account_home":"/home","enabled_flows":"password-login,email-login","default_flow":"password-login"}},
+        {"package":"ttrek-web-user","prefix":"/unconfigured"}
+    ]}} mount.json $root]
+} -body {
+    set config [::ttrek::web::host::composition $manifest {mount@accounts {account_home /after}}]
+    list [dict get $config mount_settings] [catch {::ttrek::web::host::composition $manifest {mount@user {account_home /wrong}}}]
+} -result {{accounts {account_home /after enabled_flows password-login,email-login default_flow password-login}} 1}
+
+test private-composition-inputs {application JSON and mount overrides cannot set account credentials} -setup {
+    set public [::tcltest::makeFile {{"mounts":[
+        {"package":"ttrek-web-user","id":"accounts","prefix":"/user"}
+    ]}} public.json $root]
+    set invalid [::tcltest::makeFile {{"mounts":[
+        {"package":"ttrek-web-user","id":"accounts","prefix":"/user","settings":{"google_client_secret":"PRIVATE_VALUE"}}
+    ]}} invalid.json $root]
+} -body {
+    set overrides {mount@accounts {google_client_secret PRIVATE_VALUE}}
+    catch {::ttrek::web::host::composition $invalid {}} jsonError
+    catch {::ttrek::web::host::composition $public $overrides} iniError
+    list $jsonError $iniError
+} -result [lrepeat 2 {Unknown ttrek-web-user mount setting: google_client_secret}]
+
+test safe-interp-config {site overrides are accepted without entries in the base INI} -setup {
+    file mkdir [file join $root etc]
+    ::tcltest::makeFile {[site]
+origin = http://localhost
+listen_host = 127.0.0.1
+data_directory = data} etc/config.ini $root
+    set file [::tcltest::makeFile {[site]
+safe_interp_command_limit = 1
+safe_interp_time_limit = 30
+safe_interp_recursion_limit = 80} limits.ini $root]
+    set config [::ttrek::web::host::configuration $app $file]
+    dict set config data_directory [file join $root data]
+    set limited [::ttrek::web::host::open_site $app $config false]
+} -body {
+    set rt [dict get $limited runtime]
+    catch {::ttrek::web::host::run $rt ::app::exercise isolation {} {}} message opts
+    list [dict get $opts -errorcode] [dict get $rt interp_limits safe_interp_time_limit] \
+        [dict get $rt interp_limits safe_interp_recursion_limit] [exercise isolation]
+} -cleanup {
+    ::ttrek::web::host::close_site $limited
+} -result {{TCL LIMIT COMMANDS} 30 80 {0 {} {} {}}}
+
+test safe-interp-defaults {invalid updates preserve the defaults used by direct callers} -setup {
+    set saved [::ttrek::web::host::configure]
+    set direct [::ttrek::web::host::initialize [list [file join $root library cards.tcl]] {}]
+} -body {
+    ::ttrek::web::host::configure safe_interp_command_limit 1
+    set invalid [catch {::ttrek::web::host::configure safe_interp_command_limit 500000 safe_interp_time_limit 0}]
+    catch {::ttrek::web::host::run $direct ::app::exercise isolation {} {}} message opts
+    list $invalid [dict get $opts -errorcode]
+} -cleanup {
+    ::ttrek::web::host::configure {*}$saved
+} -result {1 {TCL LIMIT COMMANDS}}
+
+test database-validation {reject unknown dialects and misplaced driver options before connecting} -body {
+    set failures {}
+    foreach settings {{dialect other} {dialect mysql sslmode require} {dialect postgresql}} {
+        lappend failures [catch {::ttrek::web::host::database_options $app [dict create database $settings] true}]
+    }
+    set options [::ttrek::web::host::database_options $app {database {dialect mysql database cards}} false]
+    list $failures [dict get $options db_dialect] [dict get $options mysql -database]
+} -result {{1 1 1} mysql cards}
+
+test patch-access {only explicitly granted aliases reach an authenticated writable handler} -body {
+    set configured [dict replace $site patch_tasks {resize {target shop:LIVE task images.resize modes Event}}]
+    set output {}
+    foreach {member caps writable} {{id seller} patch:resize true {id seller} patch:other true {} patch:resize true {id seller} patch:resize false} {
+        set available [::ttrek::web::host::bindings $configured $member {} $caps {} $writable]
+        lappend output [dict exists $available patch]
+    }
+    return $output
+} -result {1 0 0 0}
+
+test mount-release {cleanup continues after an error and returns the first failure} -body {
+    set ::closed {}
+    set releases {}
+    foreach name {first second third} {
+        dict set releases $name release [list apply {{name} {
+            lappend ::closed $name
+            if {$name ne "first"} {error "failed $name"}
+        }} $name]
+    }
+    catch {::ttrek::web::host::release_mounts $releases} message
+    list $::closed $message
+} -cleanup {unset ::closed} -result {{third second first} {failed third}}
+
+test instance-secrets {only the selected instance can consume its declared credentials} -setup {
+    set dir [::tcltest::makeDirectory secret-fixture]
+    ::tcltest::makeFile {{
+        "format":"ttrek-web-app/1","package":"secret-fixture","summary":"Private inputs",
+        "mount":{"command":"::fixture_mount","native":true,"instances":true,
+            "secretInputs":{"token":{"required":true}},"docs":"README.md",
+            "prefix":{"option":"-prefix","default":"/test","allowRoot":false}},
+        "inputs":{},"router":{"engine":"tpathexp","strict":true},"routes":[],"routerMiddleware":[]
+    }} app.json $dir
+    ::ttrek::web::core::register secret-fixture $dir
+    package provide secret-fixture 1.0
+    proc ::fixture_mount {router context} {
+        set id [dict get $context provider]
+        set options [::ttrek::web::core::mount_options $context]
+        set token [dict get $options -secret_config token]
+        if {$token ne "key-$id" || [string first $token [dict remove $context options]] >= 0} {error "Wrong instance"}
+        dict create service $id
+    }
+    set demo {app {}}
+} -body {
+    set result {}
+    foreach id {one two} {
+        set name secret-fixture@$id
+        foreach options {{} {-secret_config {other PRIVATE_VALUE}} {-config {properties {token PRIVATE_VALUE}}}} {
+            lappend result [catch {::ttrek::web::host::site_mount demo $name /$id $options false} message]
+            if {[string first PRIVATE_VALUE $message] >= 0} {error "Input echoed"}
+        }
+        lappend result [::ttrek::web::host::site_mount demo $name /$id [dict create -secret_config [dict create token key-$name]] false]
+    }
+    lappend result [string match *key-secret-fixture* $demo]
+} -cleanup {
+    unset demo
+    rename ::fixture_mount {}
+    ::tcltest::removeDirectory $dir
+} -result {1 1 1 secret-fixture@one 1 1 1 secret-fixture@two 0}
+
+test mount-options {resolve the selected instance and preserve private overrides} -body {
+    set app {manifest {mountSettings {p@one {master_template theme.jinja title First} p@two {title Second}}
+        contentLayouts {p@one {master_template source templates {nav Header}}}}}
+    list [::ttrek::web::host::mount_config $app p@one {title Private}] [::ttrek::web::host::mount_config $app p@two {}]
+} -result {{title Private master_template source templates {nav Header}} {title Second}}
+
+::ttrek::web::host::close_site $site
+::tcltest::removeDirectory $root
+set failed $::tcltest::numTests(Failed)
+::tcltest::cleanupTests
+exit [expr {$failed != 0}]

@@ -1,0 +1,126 @@
+package require tcltest
+package require ttrek-web-host 0.3.10
+namespace import ::tcltest::test
+
+set root [::tcltest::makeDirectory standard-app]
+set config [dict create root $root data_directory [file join $root data]]
+file mkdir [file join $root library nested]
+::tcltest::makeFile {{
+    "format":"ttrek-web-app/1","mounts":[],
+    "routes":[{"id":"home","summary":"Home","methods":["GET"],"path":"/","handler":["::app::home"]}]
+}} app.json $root
+
+proc database {initialize} {
+    lappend ::opened $initialize
+    return {dialect sqlite path application.sqlite3}
+}
+
+test open {load modules and reopen the same app directory with a fresh definition} -body {
+    set opened {}
+    set results {}
+    foreach initialize {true false} word {first second} {
+        ::tcltest::makeFile [format {proc ::app::home {request params user} {respond 200 %s}} $word] library/nested/home.tcl $root
+        set site [::ttrek::web::host::open_app [dict replace $config providers {database ::database}] $initialize]
+        try {
+            set response [::ttrek::web::host::dispatch_request $site {method GET path / headers {}} {}]
+            lappend results [dict get $site config origin] [dict get $response body]
+        } finally {::ttrek::web::host::close_site $site}
+    }
+    list $opened $results
+} -result {{true false} {http://localhost:8080 first http://localhost:8080 second}}
+
+proc verified {root} {
+    incr ::validated
+    dict create revision approved
+}
+proc prepare {mode site router request context} {
+    set ::router $router
+    if {[dict exists $site providers]} {error "Provider leaked"}
+    if {$mode eq "invalid"} {error "Aborted"}
+    set plan [dict create release {::release request} mounted {
+        first {release {::release first} response ::decorate}
+        second {release {::release second}}
+    }]
+    if {$mode eq "early"} {return [dict replace $plan response {statusCode 401}]}
+    dict set plan pages [list {::enter first} [list ::enter $mode]]
+    dict set plan routes {{method GET path /item/:id}}
+    dict set plan handler [list ::item [dict get $site manifest revision]]
+    dict set plan fallback ::fallback
+    dict set plan dispatch ::wrapped
+    dict set plan finish {::finish request}
+    return $plan
+}
+proc enter {name request context} {
+    lappend ::steps enter-$name
+    set page [dict create release [list ::release page-$name]]
+    if {$name eq "denied"} {return [dict replace $page response {statusCode 403}]}
+    dict lappend context names $name
+    dict replace $page context $context finish [list ::finish $name]
+}
+proc wrapped {router request context} {
+    lappend ::steps dispatch
+    $router dispatch $request $context
+}
+proc item {revision route request context params} {
+    if {[dict get $params id] eq "fail"} {error "Route failed"}
+    dict create statusCode 200 body [list $revision [dict get $params id] [dict get $context names]]
+}
+proc fallback {request context params} {return {statusCode 200 body static}}
+proc decorate {request response} {lappend ::steps mount-response; return $response}
+proc finish {name response} {lappend ::steps finish-$name; return $response}
+proc release {name} {
+    lappend ::steps release-$name
+    if {$name eq "page-broken"} {error "Release failed"}
+}
+proc send {site mode {path /item/17} {method GET}} {
+    set ::steps {}
+    set request [dict create method $method path $path headers {}]
+    ::ttrek::web::host::dispatch_request $site $request {} [list ::prepare $mode]
+}
+
+set validated 0
+set site [::ttrek::web::host::open_app {root revision providers {manifest ::verified}}]
+test embedded {one verified definition, lifecycle hooks and a fresh router per request} -body {
+    set success [send $site normal]
+    set order $steps
+    set result [send $site normal /public]
+    set wrongMethod [send $site normal /item/17 POST]
+    list $validated [dict get $success body] $order [dict get $result body] [dict get $wrongMethod statusCode] [info commands $router]
+} -result {1 {approved 17 {first normal}} {enter-first enter-normal dispatch mount-response finish-first finish-normal finish-request release-request release-page-normal release-page-first release-second release-first} static 405 {}}
+
+test early {plan and page rejections skip response hooks but release all acquired resources} -body {
+    lmap mode {early denied} {
+        list [dict get [send $site $mode] statusCode] $steps [info commands $router]
+    }
+} -result {{401 {release-request release-second release-first} {}} {403 {enter-first enter-denied release-request release-page-denied release-page-first release-second release-first} {}}}
+
+test failure {preparation, route and release failures all unwind the router and remaining hooks} -body {
+    lmap mode {invalid normal broken} path {/ /item/fail /item/17} {
+        catch {send $site $mode $path} error
+        list $error [lrange $steps end-2 end] [info commands $router]
+    }
+} -result {{Aborted {} {}} {{Route failed} {release-page-first release-second release-first} {}} {{Release failed} {release-page-first release-second release-first} {}}}
+
+test incomplete {embedded providers need a trusted plan and cannot run a standalone listener} -body {
+    set results [lmap providers {{manifest {}} {manifest ::verified database ::database}} {
+        catch {::ttrek::web::host::open_app [dict replace $config providers $providers]}
+    }]
+    lappend results [catch {::ttrek::web::host::dispatch_request $site {} {}}] [catch {
+        ::ttrek::web::host::serve_app [dict replace $config providers {manifest ::verified}]
+    }] $validated
+} -result {1 1 1 1 1}
+::ttrek::web::host::close_site $site
+
+test policy {reject unsupported access policies and private options before opening a database} -body {
+    set opened {}
+    set failures [lmap field {{"memberWriteProtectedTables":["items"]} {"providers":{}} {"routerMiddleware":[{}]}} {
+        ::tcltest::makeFile [format {{"format":"ttrek-web-app/1","routes":[],"mounts":[],%s}} $field] app.json $root
+        catch {::ttrek::web::host::open_app [dict replace $config providers {database ::database}]}
+    }]
+    list $failures $opened
+} -result {{1 1 1} {}}
+
+::tcltest::removeDirectory $root
+set failed $::tcltest::numTests(Failed)
+::tcltest::cleanupTests
+if {$failed} {exit 1}

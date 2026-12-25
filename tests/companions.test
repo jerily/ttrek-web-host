@@ -1,0 +1,129 @@
+package require tcltest
+package require ttrek-web-host
+namespace import ::tcltest::test
+
+# These are installed package manifests, independent of the application's
+# settings. The test implementations record initialization and release order.
+set root [::tcltest::makeDirectory companion-app]
+proc fixture {name requires {instances false} {secrets {}}} {
+    set package ttrek-web-$name
+    set dir [file join $::root $package]
+    file mkdir $dir
+    set list [join [lmap key $requires {format {"ttrek-web-%s"} $key}] ,]
+    ::tcltest::makeFile [format {{
+        "format":"ttrek-web-app/1","package":"%s","summary":"Mount fixture",
+        "safeInterp":{"command":"fixture","target":"::safe_interp_fixture"},
+        "mount":{"command":"::fixture_mount","native":true,"instances":%s,
+            "requires":[%s],"secretInputs":{%s},"docs":"README.md","hooks":{"init":"::fixture_init"},
+            "prefix":{"option":"-prefix","default":"/%s","allowRoot":false}},
+        "inputs":{},"router":{"engine":"tpathexp","strict":true},"routes":[],"routerMiddleware":[]
+    }} $package $instances $list $secrets $name] app.json $dir
+    ::ttrek::web::core::register $package $dir
+    package provide $package 1.0
+}
+proc fixture_init {db} {incr ::initializations}
+proc fixture_mount {router context} {
+    set provider [dict get $context provider]
+    dict set ::dependencies $provider [dict get $context dependencies]
+    dict create service $provider release [list lappend ::released $provider]
+}
+fixture parent child
+fixture child leaf true
+fixture leaf {}
+fixture loop-a loop-b
+fixture loop-b loop-a
+fixture client vault
+fixture vault {} false {"token":{"required":true}}
+set parent {{package ttrek-web-parent}}
+
+test transitive {installed requirements supply missing services at their default prefixes} -body {
+    ::ttrek::web::host::resolve_mounts $parent
+} -result {{package ttrek-web-leaf prefix /leaf} {package ttrek-web-child prefix /child} {package ttrek-web-parent prefix /parent}}
+
+test override {a later explicit instance is reused and its prefix wins} -body {
+    ::ttrek::web::host::resolve_mounts [concat $parent {{package ttrek-web-child prefix /other id named}}]
+} -result {{package ttrek-web-leaf prefix /leaf} {package ttrek-web-child prefix /other id named} {package ttrek-web-parent prefix /parent}}
+
+test allowlist {implicit dependencies also require permission} -body {
+    ::ttrek::web::host::resolve_mounts $parent {allowed_packages {ttrek-web-parent ttrek-web-child}}
+} -returnCodes error -result {Mount not allowed: ttrek-web-leaf}
+
+test strict {the launcher can require explicit declarations} -body {
+    ::ttrek::web::host::resolve_mounts $parent {auto_companions false}
+} -returnCodes error -result {ttrek-web-parent requires a ttrek-web-child mount}
+
+test invalid {reject cycles, missing packages, duplicate singletons, ambiguous instances and prefix collisions} -body {
+    lmap entries {
+        {{package ttrek-web-loop-a}}
+        {{package ttrek-web-missing-fixture}}
+        {{package ttrek-web-leaf} {package ttrek-web-leaf prefix /other}}
+        {{package ttrek-web-parent} {package ttrek-web-child id a prefix /a} {package ttrek-web-child id b prefix /b}}
+        {{package ttrek-web-parent prefix /leaf/}}
+        {{package ttrek-web-parent prefix /_ttrek/components}}
+        {{package ttrek-web-child id a prefix /a} {package ttrek-web-leaf id a}}
+        {{package ttrek-web-reqmon}}
+    } {catch {::ttrek::web::host::resolve_mounts $entries}}
+} -result {1 1 1 1 1 1 1 1}
+
+test lifecycle {bind the named dependency and release services in reverse order} -setup {
+    set dependencies {}
+    set released {}
+    set initializations 0
+    ::tcltest::makeFile {{
+        "format":"ttrek-web-app/1","routes":[],"mounts":[
+            {"package":"ttrek-web-parent"},{"package":"ttrek-web-child","id":"primary"}]
+    }} app.json $root
+} -body {
+    set site [::ttrek::web::host::open_app [dict create root $root data_directory [file join $root state]]]
+    ::ttrek::web::host::close_site $site
+    list $initializations [dict get $dependencies ttrek-web-parent ttrek-web-child] $released
+} -result {3 ttrek-web-child@primary {ttrek-web-parent ttrek-web-child@primary ttrek-web-leaf}}
+
+proc fixture_options {site provider} {
+    if {$provider eq "ttrek-web-vault"} {return {-secret_config {token fixture-private-value}}}
+    return {}
+}
+test credentials {a required secret must come from the launcher before a companion initializes} -setup {
+    set released {}
+    set initializations 0
+    ::tcltest::makeFile {{"format":"ttrek-web-app/1","routes":[],"mounts":[{"package":"ttrek-web-client"}]}} app.json $root
+    set config [dict create root $root data_directory [file join $root client]]
+} -body {
+    catch {::ttrek::web::host::open_app $config} message
+    set result [list $message $initializations]
+    dict set config providers mount_options ::fixture_options
+    set site [::ttrek::web::host::open_app $config]
+    try {
+        lappend result $initializations [dict exists $site config providers] [string match *fixture-private-value* $site]
+    } finally {::ttrek::web::host::close_site $site}
+    return $result
+} -result {{ttrek-web-vault requires -secret_config token} 0 2 0 0}
+
+::tcltest::testConstraint forum [expr {[llength [package versions ttrek-web-forum]] > 0}]
+test forum {Forum alone brings its User routes, with the same account store on reopen} -constraints forum -setup {
+    ::tcltest::makeFile {{"format":"ttrek-web-app/1","routes":[],"mounts":[{"package":"ttrek-web-forum"}]}} app.json $root
+    set config [dict create root $root package example-forum data_directory [file join $root forum]]
+} -body {
+    set result {}
+    foreach initialize {true false} {
+        set site [::ttrek::web::host::open_app $config $initialize]
+        try {
+            lappend result [dict keys [dict get $site mounts]]
+            if {[dict get $site mounts ttrek-web-forum service -user] ne [dict get $site auth]} {
+                error "Forum did not receive the site's account service"
+            }
+            foreach path {/forum /forum/new /user/login} {
+                set request [dict create method GET path $path headers {host localhost} body {} queryString {}]
+                set response [::ttrek::web::host::dispatch_request $site $request {addr 127.0.0.1}]
+                lappend result [dict get $response statusCode]
+                if {$path eq "/forum/new"} {lappend result [dict get $response headers location]}
+            }
+        } finally {::ttrek::web::host::close_site $site}
+    }
+    return $result
+} -result {{ttrek-web-user ttrek-web-forum} 200 303 /user/login 200 {ttrek-web-user ttrek-web-forum} 200 303 /user/login 200}
+
+::tcltest::removeDirectory $root
+set failed $::tcltest::numTests(Failed)
+::tcltest::cleanupTests
+exit [expr {$failed != 0}]
