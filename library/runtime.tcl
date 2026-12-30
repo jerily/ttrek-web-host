@@ -213,7 +213,8 @@ proc ::ttrek::web::host::run {runtime handler request params user {db {}} {write
                     if {$lock ne {}} {::tpersist::db_execute $db $lock}
                     set result [{*}$command]
                     if {$finish ne {}} {set result [{*}$finish $result]}
-                    if {[dict exists $runtime packs] || [dict exists $runtime shopMounts] || [dict exists $runtime teamPersist]} {
+                    if {[dict getdef $runtime rollback_errors false] || [dict exists $runtime packs] ||
+                        [dict exists $runtime shopMounts] || [dict exists $runtime teamPersist]} {
                         set status [lindex $result 0]
                         if {[dict exists $result statusCode]} {set status [dict get $result statusCode]}
                         if {[string is integer -strict $status] && $status >= 400} {

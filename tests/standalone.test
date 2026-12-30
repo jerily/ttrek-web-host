@@ -1,0 +1,110 @@
+package require tcltest
+package require -exact ttrek-web-host 0.3.13
+package require twebserver
+namespace import ::tcltest::test
+
+set root [::tcltest::makeDirectory standalone]
+set config [dict create root $root local_services true data_directory [file join $root data]]
+foreach name {library sql} {file mkdir [file join $root $name]}
+::tcltest::makeFile {{
+    "version":1,"tables":[{"name":"items","columns":{
+        "id":{"type":"integer","primary_key":true},"title":{"type":"text"}
+    }}]
+}} sql/items.json $root
+::tcltest::makeFile {
+    proc ::app::edit {request params user} {
+        switch [dict get $params action] {
+            add {set q [persist db_values [persist db_insert items] [list title [dict get $user id]]]}
+            update {set q [persist db_values [persist db_update items] {title updated}]}
+            remove {set q [persist db_delete items]}
+            reject {set q [persist db_delete items]}
+            forge {set q [persist db_values [persist db_insert items] {title fake ttrek_owner_id bob}]}
+            reassign {set q [persist db_values [persist db_update items] {id 10}]}
+        }
+        persist db_execute $q
+        if {[dict get $params action] eq "reject"} {return [respond 422 invalid]}
+        respond 200 saved
+    }
+} library/edits.tcl $root
+
+proc application {root protected} {
+    ::tcltest::makeFile [format {{
+        "format":"ttrek-web-app/1","mounts":[{"package":"ttrek-web-user","prefix":"/accounts"}],
+        "memberWriteProtectedTables":%s,
+        "routes":[{"id":"edit","summary":"Edit","methods":["POST"],"path":"/:action",
+            "access":{"signedIn":true},"handler":["::app::edit"]}]
+    }} $protected] app.json $root
+}
+
+proc session {site uid} {
+    set auth [dict get $site auth]
+    set store [dict get $auth -store]
+    set email $uid@example.test
+    ::ttrek::web::user::activate_registration $store [dict create id $uid \
+        email_key [::ttrek::web::user::email_key $store $email] email [::ttrek::web::user::seal $store $email [list email $uid]] \
+        password {} username {} first_name {} last_name {} display_name {} created_at [clock seconds]]
+    set issued [::ttrek::web::user::set_cookie $auth {} [::ttrek::web::user::new_session $store auth $uid]]
+    set cookie [lindex [split [dict get $issued headers Set-Cookie] {;}] 0]
+    set headers [dict create cookie $cookie origin http://localhost:8080 content-type application/x-www-form-urlencoded]
+    set request [dict create method POST httpMethod POST path /add headers $headers]
+    set token [::ttrek::web::user::csrf $auth issue $request {addr 127.0.0.1} {}]
+    return [dict replace $request body csrf=[::twebserver::encode_uri_component $token]]
+}
+
+test policy {protected tables must belong to the app and appear once} -body {
+    lmap names {{["items","items"]} {["web_user_users"]} {[42]}} {
+        application $root $names
+        catch {::ttrek::web::host::open_app $config}
+    }
+} -result {1 1 1}
+
+test ownership {the host assigns the member, constrains updates and deletes, and hides private columns} -setup {
+    application $root {["items"]}
+    set site [::ttrek::web::host::open_app $config]
+    set alice [session $site alice]
+    set bob [session $site bob]
+} -body {
+    set statuses {}
+    foreach request [list $alice $bob $alice $bob $bob $bob $alice] action {add add update forge reassign remove reject} {
+        set response [::ttrek::web::host::dispatch_request $site [dict replace $request path /$action] {addr 127.0.0.1}]
+        lappend statuses [dict get $response statusCode]
+    }
+    set db [dict get $site db]
+    set rows [dict get [::tpersist::db_execute $db [::tpersist::db_select items]] rows]
+    set visible [::ttrek::web::host::request_data $db [dict get $site runtime] false db_execute [::tpersist::db_select items]]
+    list $statuses [llength $rows] [dict get [lindex $rows 0] title] [dict get [lindex $rows 0] ttrek_owner_id] \
+        [dict exists [lindex [dict get $visible rows] 0] ttrek_owner_id]
+} -cleanup {
+    ::ttrek::web::host::close_site $site
+} -result {{200 200 200 400 403 200 422} 1 updated alice 0}
+
+::tcltest::testConstraint files [expr {[llength [package versions ttrek-web-files]] > 0}]
+test local-files {named stores survive reopening and isolate their files} -constraints files -setup {
+    ::tcltest::makeFile {{
+        "format":"ttrek-web-app/1","routes":[],"mounts":[
+            {"package":"ttrek-web-files","id":"documents","prefix":"/documents"},
+            {"package":"ttrek-web-files","id":"photos","prefix":"/photos"}
+        ]
+    }} app.json $root
+    set settings [dict replace $config data_directory [file join $root files]]
+} -body {
+    foreach initialize {true false} {
+        set site [::ttrek::web::host::open_app $settings $initialize]
+        try {
+            set documents [dict get $site mounts ttrek-web-files@documents service -store]
+            set photos [dict get $site mounts ttrek-web-files@photos service -store]
+            if {$initialize} {
+                set file [::ttrek::web::files::accept $documents alice sample.pdf application/pdf %PDF-1.7]
+                set id [dict get $file id]
+            }
+            set result [list [dict get [::ttrek::web::files::content $documents $id] bytes] \
+                [catch {::ttrek::web::files::content $photos $id}] [catch {::ttrek::web::files::lookup $documents bob $id}]]
+        } finally {::ttrek::web::host::close_site $site}
+    }
+    return $result
+} -result {%PDF-1.7 1 1}
+
+::tcltest::removeDirectory $root
+set failed $::tcltest::numTests(Failed)
+::tcltest::cleanupTests
+if {$failed} {exit 1}

@@ -4,7 +4,7 @@ A private Tcl 9.1 host for standalone web apps. Standalone applications and `ttr
 
 ## Start an application from app.json
 
-Install `ttrek-web-host` 0.3.12, `ttrek-web-forum` and the session driver
+Install `ttrek-web-host` 0.3.13, `ttrek-web-forum` and the session driver
 `tsession-sqlite` in the same environment. Forum brings in the User package.
 Save this as `app.json` in the application directory.
 
@@ -19,7 +19,7 @@ Save this as `app.json` in the application directory.
 Save this launcher as `start.tcl` next to `app.json`. It tells the host which packages the application may load.
 
 ```tcl
-package require ttrek-web-host 0.3.12
+package require ttrek-web-host 0.3.13
 ::ttrek::web::host::serve_app [dict create root [pwd] \
     allowed_packages {ttrek-web-forum ttrek-web-user}]
 ```
@@ -35,8 +35,8 @@ The launcher can restrict every mount, including dependencies, with
 `allowed_packages`. Set `auto_companions false` to require explicit mounts.
 Missing packages, cycles, ambiguous providers and duplicate prefixes fail
 at startup. Operational mounts always belong to the launcher. Each package
-must already be installed. Files needs a trusted store and Payments needs
-Stripe configuration.
+must already be installed. By default, Files needs a trusted store and
+Payments needs Stripe configuration.
 
 Packages can also declare `mount.requiresInputs` for direct companions. Core
 checks each `anyTrue` group against the companion’s declared boolean settings
@@ -53,10 +53,21 @@ script that defines any custom callbacks for worker interpreters.
 Declare GET and POST routes in `routes`, with one `::app::` procedure per
 handler. The host reads `library/**/*.tcl`, `templates/` and `sql/*.json`.
 It supports route access checks and optional `api/*.json` input validators.
-Applications that need additional policy such as protected member tables,
-custom middleware, task transports or handler-only Team and Ticket Tracker
-routes require an embedding host. The standalone loader rejects those
-declarations.
+Custom router middleware and task transports require an embedding host.
+
+### Local services for experiments
+
+On Linux, set `local_services true` in the trusted launcher's dictionary
+to try an application with loopback HTTP and SQLite. Use this mode only
+for learning and experimentation. Each Files mount gets a local store
+scoped to its mount ID under `data_directory`. The host also loads handler
+routes from installed packages. Payments stays unavailable unless you
+provide Stripe test keys.
+
+This mode supports `memberWriteProtectedTables` on new application tables.
+The host records the signed-in member on insert and limits updates and
+deletes to that member's rows. Reads still need application access checks.
+Use a fresh data directory if an existing table has no ownership column.
 
 ### Embedding
 

@@ -97,6 +97,8 @@ proc ::ttrek::web::host::prepare_application_routes {siteVar} {
             set path [dict get $route path]
             foreach mount [dict getdef $site config mount_entries {}] {
                 set prefix [dict get $mount prefix]
+                if {[dict getdef $route package {}] eq [dict get $mount package] ||
+                    ($prefix eq "/" && [dict exists $site app handler_mounts [dict get $mount package]])} continue
                 if {$path eq $prefix || [string first "$prefix/" $path] == 0} {
                     error "Application route overlaps mount: $path"
                 }
@@ -155,7 +157,13 @@ proc ::ttrek::web::host::handle_application {site route request context params u
     set method [dict get $route method]
     set access [dict get $route access]
     set uid [dict getdef $user id {}]
-    if {[dict size $access] && $uid eq {}} {fail 401 "Sign in to continue."}
+    if {[dict size $access] && $uid eq {}} {
+        if {$method eq "GET" && [dict getdef $site config local_services false]} {
+            set path [::twebserver::encode_uri_component [dict get $request path]]
+            return [response [list 303 [dict get $site auth -prefix]/login?return_to=$path]]
+        }
+        fail 401 "Sign in to continue."
+    }
     if {[dict exists $access permission] && ![::ttrek::web::user::permission_granted $grants [dict get $access permission]]} {
         fail 403 "Permission required."
     }
@@ -179,6 +187,9 @@ proc ::ttrek::web::host::handle_application {site route request context params u
         if {$token eq {} || ![::ttrek::web::user::csrf [dict get $site auth] verify $request $context $token]} {
             fail 403 "Invalid form token."
         }
+    }
+    if {[dict getdef $site config local_services false]} {
+        return [standalone::invoke_route $site $route $request $context $input $params $user $grants $write]
     }
     invoke_http $site [dict get $route handler] $request $context $input $params $user $grants {} $write request \
         [dict getdef $site config executor {}]

@@ -93,7 +93,7 @@ proc ::ttrek::web::host::open_companions {siteVar config initialize} {
     set entries [dict get $config mount_entries]
     set callback [dict getdef $config providers mount_options {}]
     set initialized {}
-    foreach entry $entries {
+    foreach entry [dict getdef $config companion_entries $entries] {
         set package [dict get $entry package]
         set provider [mount_provider $entry]
         if {[dict exists $site mounts $provider]} continue

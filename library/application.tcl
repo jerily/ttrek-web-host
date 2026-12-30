@@ -54,12 +54,20 @@ proc ::ttrek::web::host::application_spec {configVar} {
     }]
     if {[lindex [dict get $fields format] 1] ne "ttrek-web-app/1"} {error "Expected ttrek-web-app/1"}
     # Do not silently drop access controls or enable undeclared task transports.
+    set standalone [dict getdef $config local_services false]
+    if {$standalone} {
+        if {![dict get $config local] || [dict get $config database dialect] ne "sqlite"} {
+            error "Local services require loopback HTTP and SQLite"
+        }
+        package require -exact ttrek-web-host::standalone [package provide ttrek-web-host]
+    }
     foreach field {routerMiddleware memberWriteProtectedTables patchTasks gitTasks} {
+        if {$standalone && $field eq "memberWriteProtectedTables"} continue
         if {[lindex [dict getdef $fields $field {}] 1] ne {}} {
             error "This application requires a host policy for $field"
         }
     }
-    set options [dict filter $config key allowed_packages auto_companions]
+    set options [dict filter $config key allowed_packages auto_companions local_services]
     set composition [compose_mounts $root $document [dict getdef $config mount_overrides {}] $options]
     set entries [dict get $composition mount_entries]
     set packages [lmap entry $entries {dict get $entry package}]
@@ -75,6 +83,7 @@ proc ::ttrek::web::host::application_spec {configVar} {
     dict set app mount_manifest app.json
     dict set app accounts_enabled [expr {"ttrek-web-user" in $packages}]
     dict set app payments_enabled [expr {"ttrek-web-payments" in $packages}]
+    if {$standalone} {standalone::configure config app $fields}
     if {[dict get $app accounts_enabled]} {
         package require ttrek-web-user 3.0.6
         ::ttrek::web::user::access_config [dict get $config groups] [dict getdef $app permissions {}]
@@ -97,6 +106,7 @@ proc ::ttrek::web::host::application_spec {configVar} {
     }]
     dict set app routes {}
     dict set app app_routes [application_routes $root $document]
+    if {$standalone} {standalone::plan config app}
     return $app
 }
 

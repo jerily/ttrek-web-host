@@ -322,6 +322,7 @@ proc ::ttrek::web::host::request_data {db runtime write operation args} {
         return [::ttrek::web::support_ids::allocate $db [dict getdef $runtime appScope {}] {} {*}$args]
     }
     set broker [list ::ttrek::web::host::persist $db [dict get $runtime tables] $write]
+    if {$write && [dict exists $runtime write_broker]} {set broker [dict get $runtime write_broker]}
     if {$write && [dict exists $runtime teamPersist]} {
         tailcall {*}[dict get $runtime teamPersist] $broker $operation {*}$args
     }

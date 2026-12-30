@@ -17,6 +17,12 @@ proc ::ttrek::web::host::apply_schemas {db paths} {
 proc ::ttrek::web::host::app_runtime {app templates} {
     set root [dict get $app root]
     set modules [lmap module [dict get $app modules] {file join $root library $module.tcl}]
+    foreach plan [lreverse [dict values [dict getdef $app handler_mounts {}]]] {
+        set dir [dict get $plan root]
+        set modules [concat [lsort [glob -directory [file join $dir library] *.tcl]] $modules]
+        set templates [dict merge [read_templates [file join $dir defaults templates]] \
+            [read_templates [file join $dir templates]] $templates]
+    }
     set paths [schema_paths $app]
     variable definitions
     set key [list $modules $paths [dict getdef $app mode_guard {}]]
@@ -172,7 +178,9 @@ proc ::ttrek::web::host::compose_mounts {root document overrides options} {
         set entries [resolve_mounts $entries $options]
         foreach entry $entries {
             set package [dict get $entry package]
-            if {$package ne "ttrek-web-shop" && ![dict getdef [::ttrek::web::core::manifest $package] mount native false]} {
+            set mount [dict get [::ttrek::web::core::manifest $package] mount]
+            if {[dict getdef $options local_services false] && [dict getdef $mount handlerRoutes false]} continue
+            if {$package ne "ttrek-web-shop" && ![dict getdef $mount native false]} {
                 error "No standalone route installer for $package"
             }
         }
@@ -552,8 +560,10 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentConte
     if {[dict exists $paths ttrek-web-shop]} {
         package require ttrek-web-shop
         set shopRoot [::ttrek::web::core::directory ttrek-web-shop]
-        dict set app schemas [concat [schema_paths $app] [list [file join $shopRoot sql shop.json]]]
-        dict unset app schema
+        if {![dict exists $app handler_mounts ttrek-web-shop]} {
+            dict set app schemas [concat [schema_paths $app] [list [file join $shopRoot sql shop.json]]]
+            dict unset app schema
+        }
         dict set app shopMounts $paths
         dict set app shopSettings [service_settings $config ttrek-web-shop]
     }
@@ -611,10 +621,15 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentConte
             dict set runtime shopMounts [dict get $app shopMounts]
             set schema [::tpersist::db_read_schema [file join $shopRoot sql shop.json]]
             dict set runtime shopTables [lmap table [dict get $schema tables] {dict get $table name}]
-            set views [dict merge [read_templates [file join $shopRoot defaults templates]] [read_templates [file join $shopRoot templates]] [dict get $runtime templates] [::ttrek::web::widgets::presentation_templates]]
-            dict set runtime templates $views
-            set routes [::ttrek::web::core::read_text [file join $shopRoot library shop-routes.tcl]]
-            dict append runtime source "\n" $routes "\n" [list set ::app::mount_paths [dict get $app shopMounts]]
+            if {![dict exists $app handler_mounts ttrek-web-shop]} {
+                set views [dict merge [read_templates [file join $shopRoot defaults templates]] [read_templates [file join $shopRoot templates]] [dict get $runtime templates] [::ttrek::web::widgets::presentation_templates]]
+                dict set runtime templates $views
+                set routes [::ttrek::web::core::read_text [file join $shopRoot library shop-routes.tcl]]
+                dict append runtime source "\n" $routes "\n" [list set ::app::mount_paths [dict get $app shopMounts]]
+            }
+        }
+        if {[dict exists $app mount_paths]} {
+            dict append runtime source "\n" [list set ::app::mount_paths [dict get $app mount_paths]]
         }
         dict set runtime interp_limits $limits
         open_revision site runtime $app
@@ -628,7 +643,10 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentConte
             if {$payments} {::ttrek::web::payments::initdb $db}
             set paths [schema_paths $app]
             if {$dialect in {sqlite postgresql}} {
-                ::tpersist::db_transaction $db {apply_schemas $db $paths}
+                ::tpersist::db_transaction $db {
+                    if {[dict exists $app protected]} {standalone::create_tables $db $app $runtime}
+                    apply_schemas $db $paths
+                }
             } else {apply_schemas $db $paths}
         }
         install_guard site $app $config $initialize
@@ -765,7 +783,7 @@ proc ::ttrek::web::host::open_site_version {app config initialize componentConte
             }
             [dict get $site layouts] bind $currentUser [dict getdef $site prefs {}] $widget $fragments $checkPermission
         }
-        if {[dict exists $app shopMounts]} {install_shop_routes site}
+        if {[dict exists $app shopMounts] && ![dict exists $app handler_mounts ttrek-web-shop]} {install_shop_routes site}
         if {[dict getdef $app manifest_driven false]} {prepare_application_routes site}
         routes $site $router
     } on error {message opts} {

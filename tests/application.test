@@ -1,5 +1,5 @@
 package require tcltest
-package require ttrek-web-host 0.3.12
+package require ttrek-web-host 0.3.13
 namespace import ::tcltest::test
 
 set root [::tcltest::makeDirectory standard-app]
@@ -110,6 +110,13 @@ test incomplete {embedded providers need a trusted plan and cannot run a standal
     }] $validated
 } -result {1 1 1 1 1}
 ::ttrek::web::host::close_site $site
+
+test embedded-isolation {an embedded host never loads the local services package} -body {
+    set embedded [::ttrek::web::host::open_app {root revision local_services true providers {manifest ::verified}}]
+    try {
+        list [dict get [send $embedded normal] statusCode] [package provide ttrek-web-host::standalone]
+    } finally {::ttrek::web::host::close_site $embedded}
+} -result {200 {}}
 
 test policy {reject unsupported access policies and private options before opening a database} -body {
     set opened {}
