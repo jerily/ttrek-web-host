@@ -1,6 +1,6 @@
 {
   "name": "ttrek-web-host",
-  "version": "0.3.11",
+  "version": "0.3.12",
   "url": "https://github.com/jerily/ttrek-web-host",
   "license": "BSD-3-Clause",
   "description": "Private standalone runtime for safe Tcl web applications.",

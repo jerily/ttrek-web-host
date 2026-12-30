@@ -43,6 +43,37 @@ test preset-row-limit {a full preset imports, applies and retries once, and one 
     ::tcltest::removeDirectory $root
 } -result {16384 1 16384 1 {Data archive exceeds 16384 rows}}
 
+test pack-deadline {a late last write fails the apply deadline} -setup {
+    set now 0
+    proc ::ttrek::web::packs::clock {unit} {return $::now}
+    proc late_write {operation args} {
+        set ::now 5001
+        return {rows {{id 1}}}
+    }
+} -body {
+    set batch [list [dict create code [db_value 001]]]
+    set pending {001 1}
+    set localIDs {}
+    ::ttrek::web::packs::insert_batch late_write source {target items} 5000
+} -cleanup {
+    rename ::ttrek::web::packs::clock {}
+    rename late_write {}
+} -returnCodes error -errorCode {TTREK DATA 422} -result {Preset exceeded the apply deadline}
+
+test pack-private-operation {handler SQL cannot forge batches, and private writes are validated} -body {
+    set tables [dict create items [dict create columns {id {} code {}}]]
+    set broker [list ::ttrek::web::host::persist_with $tables]
+    set callbacks [dict create db_execute list]
+    set row [dict create code [db_value 001]]
+    set forged [dict replace [db_insert items] rows [list $row]]
+    list [catch {{*}$broker true $callbacks db_execute $forged}] \
+        [catch {{*}$broker false $callbacks preset_insert items [list $row] {}}] \
+        [catch {{*}$broker true $callbacks preset_insert items [lrepeat 65 $row] {}}] \
+        [catch {{*}$broker true $callbacks preset_insert items [list $row [dict create id [db_value 5]]] {}}] \
+        [catch {{*}$broker true $callbacks preset_insert items [list $row [dict create code [db_col id]]] {}}] \
+        [catch {{*}$broker true $callbacks preset_insert items [list $row] private}]
+} -result {1 1 1 1 1 1}
+
 set failed $::tcltest::numTests(Failed)
 ::tcltest::cleanupTests
 exit [expr {$failed != 0}]

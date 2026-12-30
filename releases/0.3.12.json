@@ -1,0 +1,6 @@
+{
+  "automaticUpdate": {
+    "from": "0.3.11",
+    "description": "Apply data presets in bounded batches with tpersist 0.1.19 while preserving local references and the existing setup deadline."
+  }
+}

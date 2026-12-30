@@ -344,6 +344,28 @@ proc ::ttrek::web::host::persist_with {tables write callbacks operation args} {
             if {$operation eq "db_tables"} {return [dict keys $tables]}
             return [{*}[dict get $callbacks db_dialect]]
         }
+        preset_insert {
+            # Only the trusted pack loader calls this operation. Handler
+            # db_execute statements still reject a rows clause.
+            if {!$write} {fail 403 "This invocation is read-only"}
+            lassign $args name rows key
+            if {[llength $args] != 3 || ![dict exists $tables $name] ||
+                [llength $rows] < 1 || [llength $rows] > 64} {fail 400 "Invalid preset batch"}
+            set table [dict get $tables $name columns]
+            set returning {id}
+            if {$key ne {}} {lappend returning $key}
+            columns $table $returning
+            foreach row $rows {
+                columns $table [dict keys $row] "Cannot assign app field"
+                dict for {field node} $row {
+                    if {$field in {id ttrek_owner_id} || [dict get $node node] ni {value null}} {
+                        fail 400 "Invalid preset assignment"
+                    }
+                }
+            }
+            set query [::tpersist::db_insert_rows [::tpersist::db_insert $name] $rows -expressions]
+            return [{*}[dict get $callbacks db_execute] [::tpersist::db_returning $query {*}$returning]]
+        }
         db_execute {
             set options [lassign $args query]
             if {[llength $options] % 2} {fail 400 "Expected execution options"}

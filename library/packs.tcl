@@ -249,6 +249,7 @@ proc ::ttrek::web::packs::bind_preset {preset archive tables projectTables} {
     variable maxPresetRows
     set bindings {}
     set keys {}
+    set referenced {}
     set dests {}
     set total 0
     set memberships [dict get $preset scope]
@@ -304,6 +305,7 @@ proc ::ttrek::web::packs::bind_preset {preset archive tables projectTables} {
         dict for {dst value} [dict getdef $binding references {}] {
             set ref [fields $value {table S column S}]
             set parent [dict get $ref table]
+            dict set referenced $parent 1
             set src [dict get $ref column]
             column $source $srcCols $src
             if {[dict get [column $target $destCols $dst] type] ne "integer" ||
@@ -350,6 +352,17 @@ proc ::ttrek::web::packs::bind_preset {preset archive tables projectTables} {
         dict set bindings $source $binding
     }
     if {![dict size $bindings]} {error "A preset requires a table binding"}
+    # RETURNING order is unspecified. A mapped key can correlate generated
+    # IDs only when writing it preserves its exact representation.
+    foreach source [dict keys $referenced] {
+        set binding [dict get $bindings $source]
+        set mapped [dict getdef $binding columns [dict get $binding key] {}]
+        if {$mapped ne {} && [dict get $tables [dict get $binding target] columns $mapped type] in {text varchar}} {
+            dict set bindings $source returnKey $mapped
+        } else {
+            dict set bindings $source returnKey {}
+        }
+    }
     dict set preset tables $bindings
     dict set preset row_count $total
     return $preset
@@ -495,6 +508,40 @@ proc ::ttrek::web::packs::claim {db prefix schema receipt} {
     return $existing
 }
 
+# Flush at a self-reference boundary so every parent ID is available before
+# building its children. Keep individual inserts for default-only rows,
+# older tpersist versions and parent keys without an exact stored representation.
+proc ::ttrek::web::packs::insert_batch {persist src binding deadline} {
+    upvar 1 batch batch pending pending localIDs localIDs
+    if {[clock milliseconds] >= $deadline} {fail 422 "Preset exceeded the apply deadline"}
+    set target [dict get $binding target]
+    set count [llength $batch]
+    set key [dict getdef $binding returnKey {}]
+    if {$count == 1} {
+        set query [db_returning [db_values [db_insert $target] [lindex $batch 0] -expressions] id]
+        set result [{*}$persist db_execute $query]
+    } else {
+        set result [{*}$persist preset_insert $target $batch $key]
+    }
+    if {[clock milliseconds] >= $deadline} {fail 422 "Preset exceeded the apply deadline"}
+    set created [dict get $result rows]
+    if {[llength $created] != $count} {fail 409 "Incomplete preset insert"}
+    if {[dict exists $binding returnKey]} {
+        foreach record $created {
+            if {$count == 1} {
+                set value [lindex [dict keys $pending] 0]
+            } else {
+                set value [dict get $record $key]
+                if {![dict exists $pending $value]} {fail 409 "Inconsistent preset key"}
+                dict unset pending $value
+            }
+            dict set localIDs $src $value [dict get $record id]
+        }
+    }
+    set batch {}
+    set pending {}
+}
+
 proc ::ttrek::web::packs::copy_preset {db prefix schema persist actor org id preset archive} {
     set receipt [dict create purpose [dict get $preset purpose] scope $org preset $id version [dict get $preset version] \
         digest [dict get $archive digest] actor $actor row_count [dict get $preset row_count]]
@@ -515,6 +562,11 @@ proc ::ttrek::web::packs::copy_preset {db prefix schema persist actor org id pre
         if {[dict exists $binding rowOrder]} {
             set rows [lmap index [dict get $binding rowOrder] {lindex $rows $index}]
         }
+        set batch {}
+        set pending {}
+        set limit 64
+        if {![llength [info commands ::tpersist::db_insert_rows]] ||
+            ([dict exists $binding returnKey] && [dict get $binding returnKey] eq {})} {set limit 1}
         foreach row $rows {
             if {[clock milliseconds] >= $deadline} {fail 422 "Preset exceeded the apply deadline"}
             set values {}
@@ -527,14 +579,20 @@ proc ::ttrek::web::packs::copy_preset {db prefix schema persist actor org id pre
             dict for {to ref} [dict get $binding references] {
                 set from [dict get $ref column]
                 if {[dict exists $row $from]} {
+                    if {[dict get $ref table] eq $src && [dict exists $pending [dict get $row $from]]} {
+                        insert_batch $persist $src $binding $deadline
+                    }
                     set parent [dict get $localIDs [dict get $ref table] [dict get $row $from]]
                     dict set values $to [db_value $parent]
                 } else {dict set values $to [db_null]}
             }
-            set query [db_returning [db_values [db_insert $target] $values -expressions] id]
-            set created [lindex [dict get [{*}$persist db_execute $query] rows] 0]
-            dict set localIDs $src [dict get $row [dict get $binding key]] [dict get $created id]
+            lappend batch $values
+            dict set pending [dict get $row [dict get $binding key]] 1
+            if {[llength $batch] >= $limit || ![dict size $values]} {
+                insert_batch $persist $src $binding $deadline
+            }
         }
+        if {[llength $batch]} {insert_batch $persist $src $binding $deadline}
     }
     return $receipt
 }

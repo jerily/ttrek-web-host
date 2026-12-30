@@ -1,5 +1,5 @@
 package require tcltest
-package require ttrek-web-host 0.3.11
+package require ttrek-web-host 0.3.12
 namespace import ::tcltest::test
 
 set root [::tcltest::makeDirectory standard-app]
