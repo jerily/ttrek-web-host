@@ -1,0 +1,6 @@
+{
+  "automaticUpdate": {
+    "from": "0.3.12",
+    "description": "Add optional local file storage, package routes and member write protection for standalone SQLite applications."
+  }
+}
