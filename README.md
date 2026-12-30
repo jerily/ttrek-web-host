@@ -4,7 +4,7 @@ A private Tcl 9.1 host for standalone web apps. Standalone applications and `ttr
 
 ## Start an application from app.json
 
-Install `ttrek-web-host` 0.3.10, `ttrek-web-forum` and the session driver
+Install `ttrek-web-host` 0.3.11, `ttrek-web-forum` and the session driver
 `tsession-sqlite` in the same environment. Forum brings in the User package.
 Save this as `app.json` in the application directory.
 
@@ -19,7 +19,7 @@ Save this as `app.json` in the application directory.
 Save this launcher as `start.tcl` next to `app.json`. It tells the host which packages the application may load.
 
 ```tcl
-package require ttrek-web-host 0.3.10
+package require ttrek-web-host 0.3.11
 ::ttrek::web::host::serve_app [dict create root [pwd] \
     allowed_packages {ttrek-web-forum ttrek-web-user}]
 ```
@@ -224,7 +224,7 @@ Point the launcher's `root` at the unpacked revision, including `app.json`, `sql
 
 For setup, enable accounts, bind the POST form's OpenAPI operation, and authorize its declared `access.permission` in the launcher. Submit the session's CSRF token under `csrf`. On an authenticated same-origin POST in request transaction mode, call `pack apply preset` for application scope or `pack apply preset organization` for organization scope. The launcher checks the declared route permission and current organization membership. The apply transaction inserts the selected records and writes the result in its private `ttrek_preset_receipts` table. Retrying returns the recorded receipt. [Data declaration and handler examples](https://github.com/jerily/ttrek.ai/blob/main/docs/data-packs.md)
 
-Preset application supports SQLite and PostgreSQL. MySQL sites can list presets, preview their rows and read reference data offline. On MySQL, `pack apply` returns an error before executing any database commands.
+Each preset supports up to 16,384 rows across all tables and up to 1 MiB of JSONL. Preset application supports SQLite and PostgreSQL. MySQL sites can list presets, preview their rows and read reference data offline. On MySQL, `pack apply` returns an error before executing any database commands.
 
 ## Browser bundles
 

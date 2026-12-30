@@ -1,0 +1,6 @@
+{
+  "automaticUpdate": {
+    "from": "0.3.10",
+    "description": "Allow presets with up to 16,384 rows across all tables within the existing 1 MiB limit."
+  }
+}

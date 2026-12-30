@@ -4,7 +4,10 @@
 package require tpersist 0.1.14
 package require tjson 1.0.30
 
-namespace eval ::ttrek::web::packs {namespace import ::tpersist::db_*}
+namespace eval ::ttrek::web::packs {
+    namespace import ::tpersist::db_*
+    variable maxPresetRows 16384
+}
 
 proc ::ttrek::web::packs::fail {code reason} {
     return -code error -errorcode [list TTREK DATA $code] $reason
@@ -101,9 +104,11 @@ proc ::ttrek::web::packs::archive_schema {bytes} {
 }
 
 proc ::ttrek::web::packs::read_archive {path expected} {
+    variable maxPresetRows
     package require thashlib
     # Only pinned reference archives carry an expected digest.
     set limit [expr {$expected eq {} ? 1048576 : 262144}]
+    set rowLimit [expr {$expected eq {} ? $maxPresetRows : 8192}]
     set file [open $path rb]
     try {set bytes [read $file [expr {$limit+1}]]} finally {close $file}
     if {[string length $bytes] > $limit} {error "Data archive exceeds [expr {$limit/1024}] KiB"}
@@ -125,7 +130,7 @@ proc ::ttrek::web::packs::read_archive {path expected} {
             set rowCount 0
             set contents {}
             dict for {name columns} $tables {
-                if {[incr rowCount [dict get $counts $name]] > 8192} {error "Data archive exceeds 8192 rows"}
+                if {[incr rowCount [dict get $counts $name]] > $rowLimit} {error "Data archive exceeds $rowLimit rows"}
                 set rows [dict get [db_execute $db [db_select $name -columns [dict keys $columns]]] rows]
                 dict set contents $name [dict create columns $columns rows $rows]
             }
@@ -241,6 +246,7 @@ proc ::ttrek::web::packs::parent_first {source rows key columns} {
 }
 
 proc ::ttrek::web::packs::bind_preset {preset archive tables projectTables} {
+    variable maxPresetRows
     set bindings {}
     set keys {}
     set dests {}
@@ -269,7 +275,7 @@ proc ::ttrek::web::packs::bind_preset {preset archive tables projectTables} {
             }
             dict set available $value 1
         }
-        if {[incr total [dict size $available]] > 2048} {error "A preset can apply at most 2048 rows"}
+        if {[incr total [dict size $available]] > $maxPresetRows} {error "A preset can apply at most $maxPresetRows rows"}
         set assigned {id ttrek_owner_id}
         if {$memberships ne {}} {
             if {![dict exists $binding scopeColumn]} {error "Organization preset needs scopeColumn for $target"}
