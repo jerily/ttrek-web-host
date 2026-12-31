@@ -241,12 +241,22 @@ proc ::ttrek::web::host::standalone::invoke_route {site route request context in
         }
     }
     try {
+        # handle_application has already checked the member, origin and CSRF.
+        if {$write && [dict size [dict get $route access]] &&
+            [llength [info commands ::ttrek::web::files::pdf_form]] &&
+            [dict size [set form [::ttrek::web::files::pdf_form $request]]]} {
+            set selection [::ttrek::web::files::PdfSelection new [dict get $user id] [dict get $form file_id]]
+            dict set context pdfSelection $selection
+        }
         set response [invoke_http $site [dict get $route handler] $request $context $input $params $user $grants $capabilities $write request]
         if {[info exists mail] && [dict get $response statusCode] < 400} {
             $mail submit [dict get $site mail_queue] self
         }
         return $response
-    } finally {if {[info exists mail]} {$mail destroy}}
+    } finally {
+        if {[info exists selection]} {$selection destroy}
+        if {[info exists mail]} {$mail destroy}
+    }
 }
 
 # A mount-only application has no home handler. Link only to registered GET
@@ -271,6 +281,7 @@ proc ::ttrek::web::host::standalone::files {mount request context write operatio
     }
     dict set mount -read-request $request
     dict set mount -read-context $context
+    if {[dict exists $context pdfSelection]} {dict set mount -pdf-selection [dict get $context pdfSelection]}
     dict set mount -resize-command [list ::ttrek::web::files::resize [dict get $mount -store]]
     tailcall ::ttrek::web::files::member_write $mount $operation $owner {*}$args
 }
@@ -320,4 +331,4 @@ proc ::ttrek::web::host::standalone::increment {db protected table args} {
     ::tpersist::db_increment $db $table {*}$args
 }
 
-package provide ttrek-web-host::standalone 0.3.13
+package provide ttrek-web-host::standalone 0.3.14

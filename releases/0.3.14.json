@@ -1,0 +1,6 @@
+{
+  "automaticUpdate": {
+    "from": "0.3.13",
+    "description": "Enforce a single selected PDF and protected POST for local file extraction."
+  }
+}

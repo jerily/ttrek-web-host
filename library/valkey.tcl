@@ -26,4 +26,4 @@ oo::class create ::ttrek::web::host::Valkey {
     }
     destructor {if {$client ne {}} {catch {$client destroy}}}
 }
-package provide ttrek-web-host::valkey 0.3.13
+package provide ttrek-web-host::valkey 0.3.14

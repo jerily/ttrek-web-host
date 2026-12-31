@@ -4,7 +4,7 @@ A private Tcl 9.1 host for standalone web apps. Standalone applications and `ttr
 
 ## Start an application from app.json
 
-Install `ttrek-web-host` 0.3.13, `ttrek-web-forum` and the session driver
+Install `ttrek-web-host` 0.3.14, `ttrek-web-forum` and the session driver
 `tsession-sqlite` in the same environment. Forum brings in the User package.
 Save this as `app.json` in the application directory.
 
@@ -19,7 +19,7 @@ Save this as `app.json` in the application directory.
 Save this launcher as `start.tcl` next to `app.json`. It tells the host which packages the application may load.
 
 ```tcl
-package require ttrek-web-host 0.3.13
+package require ttrek-web-host 0.3.14
 ::ttrek::web::host::serve_app [dict create root [pwd] \
     allowed_packages {ttrek-web-forum ttrek-web-user}]
 ```
@@ -183,6 +183,12 @@ safe_interp_recursion_limit = 150
 ```
 
 These defaults allow 500,000 Tcl commands, 15 seconds, and 150 levels of recursion. To set interpreter-wide defaults, call `::ttrek::web::host::configure safe_interp_time_limit 30` in the trusted launcher loaded by each worker. Site settings override those defaults. Direct calls to `run` with a runtime from `initialize` use the current interpreter-wide defaults.
+
+## PDF handlers
+
+With `ttrek-web-adapters` 0.3.3, a request handler can convert text, Markdown and PDF bytes with `pdf`. For example, `set bytes [pdf from_text $text]` creates a PDF and `pdf to_text -data $bytes` extracts its text. The launcher must run under a Tcl 9.1 executable with the [PDF worker prerequisites](https://github.com/jerily/tpdf#safe-interpreter-api).
+
+With `ttrek-web-files` 0.3.1, a protected POST can call `pdf to_text -data [files get_pdf_bytes default $fileId]` for the member's selected private PDF. Replace `default` with the Files mount ID when named. Include `file_id` and `csrf` in the same-origin form. No route capability is needed.
 
 ## Database configuration
 

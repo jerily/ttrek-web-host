@@ -1,5 +1,5 @@
 package require tcltest
-package require -exact ttrek-web-host 0.3.13
+package require -exact ttrek-web-host 0.3.14
 package require twebserver
 namespace import ::tcltest::test
 
@@ -103,6 +103,51 @@ test local-files {named stores survive reopening and isolate their files} -const
     }
     return $result
 } -result {%PDF-1.7 1 1}
+
+
+test local-pdf {authorized form reads the selected private original and no other account's file} -constraints files -setup {
+    file mkdir [file join $root api]
+    ::tcltest::makeFile {{
+        "format":"ttrek-web-app/1","mounts":[
+            {"package":"ttrek-web-user","prefix":"/accounts"},
+            {"package":"ttrek-web-files","id":"documents","prefix":"/documents"}
+        ],
+        "routes":[{"id":"extract","summary":"Extract","methods":["POST"],"path":"/extract",
+            "access":{"signedIn":true},"handler":["::app::extract"],
+            "operations":{"POST":"api/extract.json"}}]
+    }} app.json $root
+    ::tcltest::makeFile {{
+        "requestBody":{"required":true,"content":{"application/x-www-form-urlencoded":{
+            "schema":{"type":"object","properties":{"file_id":{"type":"string"},"csrf":{"type":"string"}},
+                "required":["file_id","csrf"],"additionalProperties":false}
+        }}}
+    }} api/extract.json $root
+    ::tcltest::makeFile {
+        proc ::app::extract {request params user} {
+            set bytes [files get_pdf_bytes documents [dict get $request input body file_id]]
+            set page [lindex [pdf to_text -pages -data $bytes] 0]
+            respond 200 [dict get $page text]
+        }
+    } library/pdf.tcl $root
+    set site [::ttrek::web::host::open_app [dict replace $config data_directory [file join $root pdf-store]]]
+    set alice [session $site alice]
+    set bob [session $site bob]
+    set store [dict get $site mounts ttrek-web-files@documents service -store]
+    package require tpdf::safe 0.1.2
+    set bytes [::tpdf::safe::pdf from_text {Private text}]
+    set id [dict get [::ttrek::web::files::accept $store alice example.pdf application/pdf $bytes] id]
+} -body {
+    set result {}
+    foreach req [list $alice $bob $alice $alice [dict replace $alice body csrf=invalid]] extra [list {} {} &file_id=$id &csrf=invalid {}] {
+        set body "[dict get $req body]&file_id=$id$extra"
+        set response [::ttrek::web::host::dispatch_request $site [dict replace $req path /extract body $body] {addr 127.0.0.1}]
+        lappend result [dict get $response statusCode]
+        if {[dict get $response statusCode] == 200} {lappend result [dict get $response body]}
+    }
+    set result
+} -cleanup {
+    if {[info exists site]} {::ttrek::web::host::close_site $site}
+} -result {200 {Private text} 404 400 400 403}
 
 ::tcltest::removeDirectory $root
 set failed $::tcltest::numTests(Failed)
